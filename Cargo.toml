@@ -12,9 +12,10 @@ categories = ["music", "audio", "gui"]
 [dependencies]
 anyhow = "1.0.104"
 chrono = "0.4.45"
-eframe = "0.37.0"
+eframe = { version = "0.37.0", features = ["persistence"] }
 egui_extras = "0.37.0"
 lofty = { version = "0.25.5", features = ["serde"] }
+rfd = "0.18.0"
 
 
 [lints.clippy]
