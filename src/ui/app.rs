@@ -7,8 +7,8 @@ use crate::{song, ui};
 #[derive(Default)]
 pub struct MurcottApp {
     pub show_settings: bool,
-    pub songs_path: Option<PathBuf>,
     pub songs: Vec<song::Song>,
+    pub songs_path: Option<PathBuf>,
     pub progress: f32,
     pub prev_volume: f32,
     pub volume: f32,
@@ -20,11 +20,12 @@ impl MurcottApp {
         // Restore app state using cc.storage (requires the "persistence" feature).
         // Use the cc.gl (a glow::Context) to create graphics shaders and buffers that you can use
         // for e.g. egui::PaintCallback.
-        let songs_path: Option<PathBuf> = cc.storage.and_then(|storage| eframe::get_value(storage, "murcott.songs_path"));
-        let songs = match &songs_path {
-            Some(path) => song::get_songs(path.as_path()),
-            None => Vec::new(),
-        };
+        let songs_path: Option<PathBuf> = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, "murcott.songs_path"));
+        let songs = songs_path
+            .as_ref()
+            .map_or_else(Vec::new, |path| song::get_songs(path.as_path()));
 
         Self {
             songs,
@@ -40,7 +41,7 @@ impl eframe::App for MurcottApp {
             eframe::set_value(storage, "murcott.songs_path", path);
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame,) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.songs.is_empty() {
             self.show_settings = true;
             ui::settings::build(self, ui);
@@ -48,8 +49,8 @@ impl eframe::App for MurcottApp {
         }
         ui::settings::build(self, ui);
         ui::menu_bar::build(self, ui);
-        ui::bottom_pannel::build(self, ui, self.songs.clone());
+        ui::bottom_pannel::build(self, ui, &self.songs.clone());
         ui::left_panel::build(ui);
-        ui::central_panel::build(ui, self.songs.clone());
+        ui::central_panel::build(ui, &self.songs.clone());
     }
 }

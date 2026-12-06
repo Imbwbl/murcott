@@ -1,11 +1,9 @@
 use eframe::egui;
 
-mod ui;
 mod song;
+mod ui;
 
 fn main() {
-
-
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size(egui::Vec2::new(1080.0, 540.0)),
         ..Default::default()
@@ -16,4 +14,3 @@ fn main() {
         Box::new(|cc| Ok(Box::new(ui::app::MurcottApp::new(cc)))),
     );
 }
-

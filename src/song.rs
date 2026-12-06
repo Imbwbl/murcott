@@ -1,8 +1,8 @@
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile as _, TaggedFileExt as _};
 use lofty::probe::Probe;
-use lofty::tag::Accessor;
-use std::fs;
+use lofty::tag::Accessor as _;
 use std::path::Path;
+use std::{borrow, fs};
 
 #[derive(Debug, Clone)]
 pub struct Song {
@@ -68,16 +68,12 @@ fn parse_song(path: &Path) -> Option<Song> {
         track: tag.track().unwrap_or(0),
         title: tag
             .title()
-            .map(|s| s.into_owned())
-            .unwrap_or_else(|| filename.clone()),
+            .map_or_else(|| filename.clone(), borrow::Cow::into_owned),
         artist: tag
             .artist()
-            .map(|s| s.into_owned())
+            .map(borrow::Cow::into_owned)
             .unwrap_or_default(),
-        album: tag
-            .album()
-            .map(|s| s.into_owned())
-            .unwrap_or_default(),
+        album: tag.album().map(borrow::Cow::into_owned).unwrap_or_default(),
         length_secs,
         filename,
     })
