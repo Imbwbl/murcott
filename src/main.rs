@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use eframe::egui;
 use egui_extras::Column;
 
@@ -22,11 +24,22 @@ fn main() {
     );
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub enum TreeSelection {
+    #[default]
+    Songs,
+    Artist(String),
+    Album { artist: String, album: String },
+}
+
 #[derive(Default)]
 struct MurcottApp {
     progress: f32,
     prev_volume: f32,
     volume: f32,
+    selected_rows: HashSet<usize>,
+    selection_anchor: Option<usize>,
+    tree_selection: TreeSelection,
 }
 
 impl MurcottApp {
@@ -36,6 +49,35 @@ impl MurcottApp {
         // Use the cc.gl (a glow::Context) to create graphics shaders and buffers that you can use
         // for e.g. egui::PaintCallback.
         Self::default()
+    }
+
+    fn handle_song_click(&mut self, song_idx: usize, modifiers: egui::Modifiers) {
+        if modifiers.shift {
+            if let Some(anchor) = self.selection_anchor {
+                let (start, end) = if anchor <= song_idx {
+                    (anchor, song_idx)
+                } else {
+                    (song_idx, anchor)
+                };
+
+                if !modifiers.command {
+                    self.selected_rows.clear();
+                }
+                self.selected_rows.extend(start..=end);
+            } else {
+                self.selected_rows.insert(song_idx);
+                self.selection_anchor = Some(song_idx);
+            }
+        } else if modifiers.command {
+            if !self.selected_rows.remove(&song_idx) {
+                self.selected_rows.insert(song_idx);
+            }
+            self.selection_anchor = Some(song_idx);
+        } else {
+            self.selected_rows.clear();
+            self.selected_rows.insert(song_idx);
+            self.selection_anchor = Some(song_idx);
+        }
     }
 }
 
@@ -207,12 +249,15 @@ impl eframe::App for MurcottApp {
                             );
                             ui.label("3:29");
 
-                            let response = progress_bar.interact(egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let response = progress_bar
+                                .interact(egui::Sense::click_and_drag())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if (response.clicked() || response.dragged())
                                 && let Some(pos) = response.interact_pointer_pos()
                             {
-                                self.progress =
-                                    ((pos.x - progress_bar.rect.left()) / progress_bar.rect.width()).clamp(0.0, 1.0);
+                                self.progress = ((pos.x - progress_bar.rect.left())
+                                    / progress_bar.rect.width())
+                                .clamp(0.0, 1.0);
                                 // TODO: set_sound_to();
                             }
 
@@ -223,10 +268,9 @@ impl eframe::App for MurcottApp {
                                 );
                                 let painter = ui.painter();
 
-                                
-
                                 if response.hovered() || response.dragged() {
-                                    let knob_x = bar_rect.width().mul_add(self.progress, bar_rect.left());
+                                    let knob_x =
+                                        bar_rect.width().mul_add(self.progress, bar_rect.left());
                                     painter.circle_filled(
                                         egui::pos2(knob_x, bar_rect.center().y),
                                         6.0,
@@ -234,7 +278,6 @@ impl eframe::App for MurcottApp {
                                     );
                                 }
                             }
-
                         });
                     });
 
@@ -248,13 +291,16 @@ impl eframe::App for MurcottApp {
                                     .fill(egui::Color32::WHITE),
                             );
 
-                            let response = volume_bar.interact(egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let response = volume_bar
+                                .interact(egui::Sense::click_and_drag())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
 
                             if (response.clicked() || response.dragged())
                                 && let Some(pos) = response.interact_pointer_pos()
                             {
-                                self.volume =
-                                    ((pos.x - volume_bar.rect.left()) / volume_bar.rect.width()).clamp(0.0, 1.0);
+                                self.volume = ((pos.x - volume_bar.rect.left())
+                                    / volume_bar.rect.width())
+                                .clamp(0.0, 1.0);
                                 // TODO: audio_sink.set_volume(self.volume);
                             }
 
@@ -262,7 +308,8 @@ impl eframe::App for MurcottApp {
                             if response.hovered() {
                                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                                 if scroll != 0.0 {
-                                    self.volume = scroll.mul_add(0.002, self.volume).clamp(0.0, 1.0);
+                                    self.volume =
+                                        scroll.mul_add(0.002, self.volume).clamp(0.0, 1.0);
                                     // TODO: audio_sink.set_volume(self.volume);
                                 }
                             }
@@ -275,7 +322,8 @@ impl eframe::App for MurcottApp {
                                 let painter = ui.painter();
 
                                 if response.hovered() || response.dragged() {
-                                    let knob_x = bar_rect.width().mul_add(self.volume, bar_rect.left());
+                                    let knob_x =
+                                        bar_rect.width().mul_add(self.volume, bar_rect.left());
                                     painter.circle_filled(
                                         egui::pos2(knob_x, bar_rect.center().y),
                                         6.0,
@@ -309,71 +357,188 @@ impl eframe::App for MurcottApp {
                 });
             });
 
+        let mut library: BTreeMap<&str, BTreeMap<&str, Vec<(usize, &Song)>>> = BTreeMap::new();
+        for (idx, song) in songs.iter().enumerate() {
+            library
+                .entry(song.artist)
+                .or_default()
+                .entry(song.album)
+                .or_default()
+                .push((idx, song));
+        }
+
         egui::Panel::left("left_pannel")
             .resizable(false)
             .show(ui, |ui| {
                 ui.heading("Library");
-                ui.collapsing("Johann Sebastian Bach", |ui| {
-                    ui.label("Aria");
-                    ui.label("Tocata");
-                });
+                for (artist, albums) in &library {
+                    let artist_id = ui.make_persistent_id(*artist);
+                    let is_artist_selected = matches!(
+                        &self.tree_selection,
+                        TreeSelection::Artist(a) if a == *artist
+                    );
+
+                    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), artist_id, false)
+                        .show_header(ui, |ui| {
+                            if ui.selectable_label(is_artist_selected, *artist).clicked() {
+                                self.tree_selection = TreeSelection::Artist((*artist).to_string());
+
+                                // Select all tracks by this artist in the right-hand table
+                                self.selected_rows.clear();
+                                for tracks in albums.values() {
+                                    for &(song_idx, _) in tracks {
+                                        self.selected_rows.insert(song_idx);
+                                    }
+                                }
+                                self.selection_anchor = albums
+                                    .values()
+                                    .next()
+                                    .and_then(|tracks| tracks.first())
+                                    .map(|&(idx, _)| idx);
+                            }
+                        })
+                        .body(|ui| {
+                            for (album, tracks) in albums {
+                                let album_id = ui.make_persistent_id((*artist, *album));
+                                let is_album_selected = matches!(
+                                    &self.tree_selection,
+                                    TreeSelection::Album { artist: a, album: al } if a == *artist && al == *album
+                                );
+
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    album_id,
+                                    false,
+                                )
+                                .show_header(ui, |ui| {
+                                    if ui.selectable_label(is_album_selected, *album).clicked() {
+                                        self.tree_selection = TreeSelection::Album {
+                                            artist: (*artist).to_string(),
+                                            album: (*album).to_string(),
+                                        };
+
+                                        // Select all tracks in this album in the right-hand table
+                                        self.selected_rows.clear();
+                                        for &(song_idx, _) in tracks {
+                                            self.selected_rows.insert(song_idx);
+                                        }
+                                        self.selection_anchor = tracks.first().map(|&(idx, _)| idx);
+                                    }
+                                })
+                                .body(|ui| {
+                                    for &(song_idx, song) in tracks {
+                                        let label = format!("{}. {}", song.track, song.title);
+                                        let is_song_selected = self.tree_selection == TreeSelection::Songs
+                                            && self.selected_rows.contains(&song_idx);
+
+                                        if ui.selectable_label(is_song_selected, label).clicked() {
+                                            self.tree_selection = TreeSelection::Songs;
+                                            let modifiers = ui.input(|i| i.modifiers);
+                                            self.handle_song_click(song_idx, modifiers);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            egui_extras::TableBuilder::new(ui)
-                .id_salt("songs_panel")
-                .striped(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::auto().resizable(true))
-                .column(Column::auto().resizable(true))
-                .column(Column::auto().resizable(true))
-                .column(Column::auto().resizable(true))
-                .column(Column::auto().resizable(true))
-                .column(Column::auto().resizable(true))
-                .header(20.0, |mut header| {
-                    for header_name in headers {
-                        header.col(|ui| {
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                                ui.heading(header_name);
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                egui_extras::TableBuilder::new(ui)
+                    .id_salt("songs_panel")
+                    .striped(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .sense(egui::Sense::click())
+                    .column(Column::auto().resizable(true))
+                    .column(Column::auto().resizable(true))
+                    .column(Column::auto().resizable(true))
+                    .column(Column::auto().resizable(true))
+                    .column(Column::auto().resizable(true))
+                    .column(Column::auto().resizable(true))
+                    .header(20.0, |mut header| {
+                        for header_name in headers {
+                            header.col(|ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.heading(header_name);
+                                });
                             });
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(20.0, songs.len(), |mut row| {
-                        let row_index = row.index();
-                        let song = &songs[row_index];
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(20.0, songs.len(), |mut row| {
+                            let row_index = row.index();
+                            let song = &songs[row_index];
 
-                        row.col(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(song.track.to_string());
-                                },
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.label(song.title);
-                        });
-                        row.col(|ui| {
-                            ui.label(song.artist);
-                        });
-                        row.col(|ui| {
-                            ui.label(song.album);
-                        });
-                        row.col(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(song.length);
-                                },
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.label(song.filename);
+                            row.set_selected(self.selected_rows.contains(&row_index));
+
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(song.track.to_string());
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(song.title);
+                            });
+                            row.col(|ui| {
+                                ui.label(song.artist);
+                            });
+                            row.col(|ui| {
+                                ui.label(song.album);
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(song.length);
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(song.filename);
+                            });
+
+                            let response = row.response();
+                            if response.clicked() {
+                                let modifiers = response.ctx.input(|i| i.modifiers);
+
+                                if modifiers.shift {
+                                    if let Some(anchor) = self.selection_anchor {
+                                        let (start, end) = if anchor <= row_index {
+                                            (anchor, row_index)
+                                        } else {
+                                            (row_index, anchor)
+                                        };
+
+                                        // Standard desktop behavior: replace selection with range unless Ctrl/Cmd is also held
+                                        if !modifiers.command {
+                                            self.selected_rows.clear();
+                                        }
+                                        self.selected_rows.extend(start..=end);
+                                    } else {
+                                        self.selected_rows.insert(row_index);
+                                        self.selection_anchor = Some(row_index);
+                                    }
+                                } else if modifiers.command {
+                                    // Toggle individual row
+                                    if !self.selected_rows.remove(&row_index) {
+                                        self.selected_rows.insert(row_index);
+                                    }
+                                    self.selection_anchor = Some(row_index);
+                                } else {
+                                    // Normal single click
+                                    self.selected_rows.clear();
+                                    self.selected_rows.insert(row_index);
+                                    self.selection_anchor = Some(row_index);
+                                }
+                            }
                         });
                     });
-                });
+            });
         });
     }
 }
