@@ -116,6 +116,7 @@ jobs:
               CC: i686-linux-musl-gcc
               CXX: i686-linux-musl-g++
               CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: i686-linux-musl-g++
+              CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_RUSTFLAGS: --cfg=libc_unstable_musl_v1_2
               RUSTC_LINKER: i686-linux-musl-g++
           - target: armv7
             target_triple: armv7-unknown-linux-musleabihf
@@ -125,6 +126,7 @@ jobs:
               CC: armv7l-linux-musleabihf-gcc
               CXX: armv7l-linux-musleabihf-g++
               CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: armv7l-linux-musleabihf-g++
+              CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUSTFLAGS: --cfg=libc_unstable_musl_v1_2
               RUSTC_LINKER: armv7l-linux-musleabihf-g++
 
     steps:
