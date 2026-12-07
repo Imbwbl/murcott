@@ -146,6 +146,10 @@ jobs:
           wget https://github.com/musl-cc/musl.cc/releases/latest/download/${{ matrix.package }}.tgz
           tar xzf ${{ matrix.package }}.tgz -C /opt
           echo "/opt/${{ matrix.package }}/bin/" >> $GITHUB_PATH
+          TRIPLE="${{ matrix.package }}"
+          TRIPLE="${TRIPLE%-cross}"
+          SYSROOT="/opt/${{ matrix.package }}/${TRIPLE}"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=--sysroot=${SYSROOT} -isystem ${SYSROOT}/include" >> $GITHUB_ENV
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target_triple }}
