@@ -4,6 +4,12 @@
 
 murcott is written in Rust, so you first need to install the [Rust toolchain](https://rustup.rs/). Once installed, run the following commands to build and launch it:
 
+Install [BoringSSL build dependencies](https://github.com/google/boringssl/blob/master/BUILDING.md#build-prerequisites) cause i'm using [wreq](https://github.com/0x676e67/wreq#building)
+```sh
+sudo apt install build-essential cmake perl pkg-config libclang-dev musl-tools git -y
+```
+
+
 ```sh
 git clone https://github.com/Imbwbl/murcott.git
 cd murcott
