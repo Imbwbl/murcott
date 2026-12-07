@@ -67,12 +67,17 @@ jobs:
         env: ${{ matrix.custom_env }}
         run: cargo build --release --target ${{ matrix.target_triple }}
 
-      - name: Upload executable artifact
+      - name: Archive build artifacts
+        run: |
+          cd target/${{ matrix.target_triple }}/release
+          zip -r ../../../build-linux-${{ matrix.target }}.zip *
+        working-directory: ${{ github.workspace }}
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: murcott-linux-${{ matrix.target }}
-          path: target/${{ matrix.target_triple }}/release/murcott
-          if-no-files-found: error
+          name: build-linux-${{ matrix.target }}
+          path: build-linux-${{ matrix.target }}.zip
           retention-days: 1
 
   musllinux:
@@ -145,12 +150,17 @@ jobs:
         env: ${{ matrix.custom_env }}
         run: cargo build --release --target ${{ matrix.target_triple }}
 
-      - name: Upload executable artifact
+      - name: Archive build artifacts
+        run: |
+          cd target/${{ matrix.target_triple }}/release
+          zip -r ../../../build-musllinux-${{ matrix.target }}.zip *
+        working-directory: ${{ github.workspace }}
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: murcott-musllinux-${{ matrix.target }}
-          path: target/${{ matrix.target_triple }}/release/murcott
-          if-no-files-found: error
+          name: build-musllinux-${{ matrix.target }}
+          path: build-musllinux-${{ matrix.target }}.zip
           retention-days: 1
 
   windows:
@@ -180,12 +190,17 @@ jobs:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --target ${{ matrix.target_triple }}
 
-      - name: Upload executable artifact
+      - name: Archive build artifacts
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'target\${{ matrix.target_triple }}\release\*' -DestinationPath "build-windows-${{ matrix.target }}.zip" -CompressionLevel Optimal -Force
+        working-directory: ${{ github.workspace }}
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: murcott-windows-${{ matrix.target }}
-          path: target/${{ matrix.target_triple }}/release/murcott.exe
-          if-no-files-found: error
+          name: build-windows-${{ matrix.target }}
+          path: build-windows-${{ matrix.target }}.zip
           retention-days: 1
 
   macos:
@@ -214,10 +229,15 @@ jobs:
       - name: Build for ${{ matrix.target }}
         run: cargo build --release --target ${{ matrix.target_triple }}
 
-      - name: Upload executable artifact
+      - name: Archive build artifacts
+        run: |
+          cd target/${{ matrix.target_triple }}/release
+          zip -r ../../../build-macos-${{ matrix.target }}.zip *
+        working-directory: ${{ github.workspace }}
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: murcott-macos-${{ matrix.target }}
-          path: target/${{ matrix.target_triple }}/release/murcott
-          if-no-files-found: error
+          name: build-macos-${{ matrix.target }}
+          path: build-macos-${{ matrix.target }}.zip
           retention-days: 1
