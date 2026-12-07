@@ -8,7 +8,7 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Downloads");
-                ui.add(eframe::egui::TextEdit::singleline(&mut app.downloads_query));
+                ui.add(eframe::egui::TextEdit::singleline(&mut app.downloads_query).font(eframe::egui::TextStyle::Heading));
                 if ui.button("Search").clicked() {
                     let client = app.wreq_client.clone();
                     app.rt.spawn(async move {
