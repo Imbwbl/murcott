@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
+use tokio::runtime;
 use wreq_util::Emulation;
 
 use crate::{song, ui};
@@ -9,7 +10,7 @@ pub struct MurcottApp {
     pub show_settings: bool,
     pub show_downloads: bool,
     pub wreq_client: wreq::Client,
-    pub rt: tokio::runtime::Runtime,
+    pub rt: runtime::Runtime,
     pub downloads_query: String,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
