@@ -9,6 +9,7 @@ Install [BoringSSL build dependencies](https://github.com/google/boringssl/blob/
 sudo apt install build-essential cmake perl pkg-config libclang-dev musl-tools git -y
 ```
 
+*Note: if you can't manage to build it yourself you can use the [workflow file](./.github/workflows/build.yml)*
 
 ```sh
 git clone https://github.com/Imbwbl/murcott.git
