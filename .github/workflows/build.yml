@@ -25,6 +25,8 @@ jobs:
             target_triple: i686-unknown-linux-gnu
             apt_packages: crossbuild-essential-i386
             custom_env:
+              CFLAGS_i686_unknown_linux_gnu: -msse2
+              CXXFLAGS_i686_unknown_linux_gnu: -msse2
               CC: i686-linux-gnu-gcc
               CXX: i686-linux-gnu-g++
               CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-g++
@@ -109,6 +111,8 @@ jobs:
             package: i686-linux-musl-cross
             apt_packages: crossbuild-essential-i386
             custom_env:
+              CFLAGS_i686_unknown_linux_musl: -msse2
+              CXXFLAGS_i686_unknown_linux_musl: -msse2
               CC: i686-linux-musl-gcc
               CXX: i686-linux-musl-g++
               CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: i686-linux-musl-g++
