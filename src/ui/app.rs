@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
 use eframe::egui;
+use wreq_util::Emulation;
 
 use crate::{song, ui};
 
-#[derive(Default)]
 pub struct MurcottApp {
     pub show_settings: bool,
+    pub show_downloads: bool,
+    pub wreq_client: wreq::Client,
+    pub rt: tokio::runtime::Runtime,
+    pub downloads_query: String,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
     pub progress: f32,
@@ -20,6 +24,10 @@ impl MurcottApp {
         // Restore app state using cc.storage (requires the "persistence" feature).
         // Use the cc.gl (a glow::Context) to create graphics shaders and buffers that you can use
         // for e.g. egui::PaintCallback.
+        let wreq_client = wreq::Client::builder()
+            .emulation(Emulation::Firefox151)
+            .build().expect("Failed to build the wreq client");
+        let rt = tokio::runtime::Runtime::new().expect("Failed to create the tokio runtime");
         let songs_path: Option<PathBuf> = cc
             .storage
             .and_then(|storage| eframe::get_value(storage, "murcott.songs_path"));
@@ -28,9 +36,16 @@ impl MurcottApp {
             .map_or_else(Vec::new, |path| song::get_songs(path.as_path()));
 
         Self {
+            show_settings: false,
+            show_downloads: false,
+            wreq_client,
+            rt,
+            downloads_query: String::new(),
             songs,
             songs_path,
-            ..Self::default()
+            progress: 0.0,
+            prev_volume: 0.0,
+            volume: 0.0,
         }
     }
 }
@@ -48,6 +63,7 @@ impl eframe::App for MurcottApp {
             return;
         }
         ui::settings::build(self, ui);
+        ui::downloads::build(self, ui);
         ui::menu_bar::build(self, ui);
         ui::bottom_pannel::build(self, ui, &self.songs.clone());
         ui::left_panel::build(ui);

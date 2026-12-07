@@ -9,7 +9,9 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 app.show_settings = true;
                 ui.close();
             }
-            if ui.button("Download musics").clicked() {}
+            if ui.button("Download musics").clicked() {
+                app.show_downloads = true;
+            }
             if ui.button("Exit").clicked() {
                 ui.send_viewport_cmd(egui::ViewportCommand::Close);
             }
