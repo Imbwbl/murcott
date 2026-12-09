@@ -1,5 +1,16 @@
 # murcott
 
+## Download
+
+Download the latest binaries from the [latest successful workflow run](https://nightly.link/Imbwbl/murcott/workflows/build/main):
+
+| Platform | Download |
+| --- | --- |
+| Windows | [x86_64](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-windows-x86_64.zip) · [i686](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-windows-i686.zip) |
+| Linux (GNU) | [x86_64](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-linux-x86_64.zip) · [i686](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-linux-i686.zip) · [aarch64](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-linux-aarch64.zip) · [armv7](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-linux-armv7.zip) |
+| Linux (musl) | [x86_64](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-musllinux-x86_64.zip) · [i686](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-musllinux-i686.zip) · [aarch64](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-musllinux-aarch64.zip) · [armv7](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-musllinux-armv7.zip) |
+| macOS | [Apple Silicon (aarch64)](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-macos-aarch64.zip) · [Intel (x86_64)](https://nightly.link/Imbwbl/murcott/workflows/build/main/build-macos-x86_64.zip) |
+
 ## Building
 
 murcott is written in Rust, so you first need to install the [Rust toolchain](https://rustup.rs/). Once installed, run the following commands to build and launch it:
