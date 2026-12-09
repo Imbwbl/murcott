@@ -1,7 +1,7 @@
 use lofty::file::{AudioFile as _, TaggedFileExt as _};
 use lofty::probe::Probe;
 use lofty::tag::Accessor as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{borrow, fs};
 
 #[derive(Debug, Clone)]
@@ -12,6 +12,7 @@ pub struct Song {
     pub album: String,
     pub length_secs: u64,
     pub filename: String,
+    pub path: PathBuf,
 }
 
 pub fn get_songs(path: &Path) -> Vec<Song> {
@@ -61,6 +62,7 @@ fn parse_song(path: &Path) -> Option<Song> {
             album: String::new(),
             length_secs,
             filename,
+            path: path.to_path_buf()
         });
     };
 
@@ -76,5 +78,6 @@ fn parse_song(path: &Path) -> Option<Song> {
         album: tag.album().map(borrow::Cow::into_owned).unwrap_or_default(),
         length_secs,
         filename,
+        path: path.to_path_buf()
     })
 }
