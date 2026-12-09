@@ -7,6 +7,7 @@ use wreq_util::Emulation;
 use crate::{song, ui};
 
 pub struct MurcottApp {
+    pub welcome: bool,
     pub show_settings: bool,
     pub show_downloads: bool,
     pub wreq_client: wreq::Client,
@@ -27,7 +28,8 @@ impl MurcottApp {
         // for e.g. egui::PaintCallback.
         let wreq_client = wreq::Client::builder()
             .emulation(Emulation::Firefox151)
-            .build().expect("Failed to build the wreq client");
+            .build()
+            .expect("Failed to build the wreq client");
         let rt = tokio::runtime::Runtime::new().expect("Failed to create the tokio runtime");
         let songs_path: Option<PathBuf> = cc
             .storage
@@ -37,6 +39,7 @@ impl MurcottApp {
             .map_or_else(Vec::new, |path| song::get_songs(path.as_path()));
 
         Self {
+            welcome: false,
             show_settings: false,
             show_downloads: false,
             wreq_client,
@@ -59,8 +62,8 @@ impl eframe::App for MurcottApp {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.songs.is_empty() {
-            self.show_settings = true;
-            ui::settings::build(self, ui);
+            self.welcome = true;
+            ui::welcome::build(self, ui);
             return;
         }
         ui::settings::build(self, ui);
