@@ -8,7 +8,10 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
             ui.add_space(100.0);
             ui.heading("Welcome to murcott");
             ui.add_space(100.0);
-            ui.label(egui::RichText::new("You need to choose where music is going to be picked up").italics());
+            ui.label(
+                egui::RichText::new("You need to choose where music is going to be picked up")
+                    .italics(),
+            );
             if ui.button("Choose Folder...").clicked() {
                 let mut dialog = rfd::FileDialog::new();
                 if let Some(current) = &app.songs_path {

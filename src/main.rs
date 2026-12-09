@@ -1,7 +1,7 @@
 use eframe::egui;
 
-mod song;
 mod audio;
+mod song;
 mod ui;
 
 fn main() {

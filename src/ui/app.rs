@@ -32,7 +32,7 @@ impl MurcottApp {
             .emulation(Emulation::Firefox151)
             .build()
             .expect("Failed to build the wreq client");
-        let rt = tokio::runtime::Runtime::new().expect("Failed to create the tokio runtime");
+        let rt = runtime::Runtime::new().expect("Failed to create the tokio runtime");
         let songs_path: Option<PathBuf> = cc
             .storage
             .and_then(|storage| eframe::get_value(storage, "murcott.songs_path"));

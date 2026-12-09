@@ -13,7 +13,10 @@ impl AudioPlayer {
     pub fn new() -> Result<Self> {
         let device = DeviceSinkBuilder::open_default_sink()?;
         let player = Player::connect_new(device.mixer());
-        Ok(Self { _device_sink: device, player })
+        Ok(Self {
+            _device_sink: device,
+            player,
+        })
     }
 
     pub fn play_file(&self, path: &Path) -> Result<()> {
@@ -50,6 +53,8 @@ impl AudioPlayer {
     }
 
     pub fn seek(&self, target: Duration) {
-        let _ = self.player.try_seek(target.to_std().expect("Failed to convert duration"));
+        let _ = self
+            .player
+            .try_seek(target.to_std().expect("Failed to convert duration"));
     }
 }

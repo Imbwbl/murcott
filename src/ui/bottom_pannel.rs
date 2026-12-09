@@ -11,7 +11,8 @@ fn format_duration(seconds: u64) -> String {
 
 pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
     if !app.audio.is_pause() && !app.audio.is_finished() {
-        ui.ctx().request_repaint_after(StdDuration::from_millis(200));
+        ui.ctx()
+            .request_repaint_after(StdDuration::from_millis(200));
     }
 
     let current = songs.get(app.current_song);
@@ -96,10 +97,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
                         }
 
                         if (response.clicked() || response.drag_stopped()) && total_secs > 0 {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                clippy::cast_precision_loss
-                            )]
+                            #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
                             let target_ms = (app.progress * total_secs as f32 * 1000.0) as i64;
                             app.audio.seek(Duration::milliseconds(target_ms));
                         }

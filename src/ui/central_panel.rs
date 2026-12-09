@@ -69,7 +69,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
                             row.col(|ui| {
                                 ui.label(&song.filename);
                             });
-                            
+
                             if row.response().double_clicked() {
                                 clicked_song = Some(row_index);
                             }

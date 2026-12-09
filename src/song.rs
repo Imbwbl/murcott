@@ -62,7 +62,7 @@ fn parse_song(path: &Path) -> Option<Song> {
             album: String::new(),
             length_secs,
             filename,
-            path: path.to_path_buf()
+            path: path.to_path_buf(),
         });
     };
 
@@ -78,6 +78,6 @@ fn parse_song(path: &Path) -> Option<Song> {
         album: tag.album().map(borrow::Cow::into_owned).unwrap_or_default(),
         length_secs,
         filename,
-        path: path.to_path_buf()
+        path: path.to_path_buf(),
     })
 }
