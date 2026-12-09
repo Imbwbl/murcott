@@ -1,11 +1,12 @@
 use eframe::egui;
 use egui_extras::Column;
 
-use crate::song::Song;
+use crate::{song::Song, ui::app::MurcottApp};
 
 const HEADERS: [&str; 6] = ["Track", "Title", "Artist", "Album", "Length", "Filename"];
 
-pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
+pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
+    let mut clicked_song = None;
     egui::CentralPanel::default().show(ui, |ui| {
         egui::ScrollArea::horizontal()
             .id_salt("songs_horizontal_scroll")
@@ -13,6 +14,7 @@ pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
                 egui_extras::TableBuilder::new(ui)
                     .id_salt("songs_panel")
                     .striped(true)
+                    .sense(egui::Sense::click())
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .column(Column::auto().resizable(true))
                     .column(Column::auto().resizable(true))
@@ -32,6 +34,7 @@ pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
                     .body(|body| {
                         body.rows(20.0, songs.len(), |mut row| {
                             let row_index = row.index();
+                            row.set_selected(app.current_song == row_index);
                             let song = &songs[row_index];
 
                             row.col(|ui| {
@@ -66,8 +69,16 @@ pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
                             row.col(|ui| {
                                 ui.label(&song.filename);
                             });
+                            
+                            if row.response().double_clicked() {
+                                clicked_song = Some(row_index);
+                            }
                         });
                     });
             });
     });
+
+    if let Some(index) = clicked_song {
+        app.play_song(index);
+    }
 }
