@@ -54,13 +54,34 @@ jobs:
       - name: Install base dependencies on Ubuntu
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake perl pkg-config libclang-dev musl-tools
+          sudo apt-get install -y build-essential cmake perl pkg-config libclang-dev libasound2-dev musl-tools
 
       - name: Install target-specific APT dependencies
         if: ${{ matrix.apt_packages != '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.apt_packages }}
+
+      - name: Build alsa-lib for cross target
+        if: ${{ matrix.target != 'x86_64' }}
+        env: ${{ matrix.custom_env }}
+        run: |
+          HOST_TRIPLE="${CC%-gcc}"
+          cd /tmp
+          wget -q https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.13.tar.bz2
+          tar xjf alsa-lib-1.2.13.tar.bz2
+          cd alsa-lib-1.2.13
+          ./configure \
+            --host="${HOST_TRIPLE}" \
+            --prefix="${HOME}/alsa" \
+            --disable-python \
+            --disable-topology \
+            --disable-ucm \
+            --disable-alisp
+          make -j"$(nproc)"
+          make install
+          echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=${HOME}/alsa/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target_triple }}
@@ -135,7 +156,7 @@ jobs:
       - name: Install base dependencies on Ubuntu
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake perl pkg-config libclang-dev musl-tools
+          sudo apt-get install -y build-essential cmake perl pkg-config libclang-dev libasound2-dev musl-tools
 
       - name: Install target-specific APT dependencies
         if: ${{ matrix.apt_packages != '' }}
@@ -152,6 +173,31 @@ jobs:
           TRIPLE="${TRIPLE%-cross}"
           SYSROOT="/opt/${{ matrix.package }}/${TRIPLE}"
           echo "BINDGEN_EXTRA_CLANG_ARGS=--sysroot=${SYSROOT} -isystem ${SYSROOT}/include" >> $GITHUB_ENV
+
+      - name: Build alsa-lib for musl target
+        env: ${{ matrix.custom_env }}
+        run: |
+          TRIPLE="${{ matrix.package }}"
+          TRIPLE="${TRIPLE%-cross}"
+          cd /tmp
+          wget -q https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.13.tar.bz2
+          tar xjf alsa-lib-1.2.13.tar.bz2
+          cd alsa-lib-1.2.13
+          ./configure \
+            --host="${TRIPLE}" \
+            --prefix="${HOME}/alsa" \
+            --enable-static \
+            --disable-shared \
+            --without-versioned \
+            --disable-python \
+            --disable-topology \
+            --disable-ucm \
+            --disable-alisp
+          make -j"$(nproc)"
+          make install
+          echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_ALL_STATIC=1" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=${HOME}/alsa/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target_triple }}
