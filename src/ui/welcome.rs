@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::{song, ui::app::MurcottApp};
+use crate::{network, song, ui::app::MurcottApp};
 
 pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
@@ -20,6 +20,9 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 if let Some(folder) = dialog.pick_folder() {
                     app.songs = song::get_songs(&folder);
                     app.songs_path = Some(folder);
+                    let _ = app
+                        .net_tx
+                        .send(network::Command::UpdateSongs(app.songs.clone()));
                 }
             }
         });

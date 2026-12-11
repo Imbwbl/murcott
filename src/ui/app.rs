@@ -1,20 +1,33 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, env, path::PathBuf};
 
 use eframe::egui;
-use tokio::runtime;
-use wreq_util::Emulation;
+use libp2p::{PeerId, identity::Keypair};
+use tokio::{runtime, sync::mpsc};
 
-use crate::{audio, song, ui};
+use crate::{audio, music, network, song, ui};
+
+pub enum DownloadStatus {
+    InProgress {
+        received_bytes: u64,
+        total_bytes: u64,
+    },
+    Finished,
+    Failed(String),
+}
 
 pub struct MurcottApp {
     pub welcome: bool,
     pub show_settings: bool,
     pub show_downloads: bool,
-    pub wreq_client: wreq::Client,
-    pub rt: runtime::Runtime,
+    _rt: runtime::Runtime,
+    pub net_tx: mpsc::UnboundedSender<network::Command>,
+    pub net_rx: mpsc::UnboundedReceiver<network::Event>,
     pub downloads_query: String,
+    pub search_results: Vec<(PeerId, music::Song)>,
+    pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
+    pub keypair: Keypair,
     pub progress: f32,
     pub prev_volume: f32,
     pub volume: f32,
@@ -28,28 +41,53 @@ impl MurcottApp {
         // Restore app state using cc.storage (requires the "persistence" feature).
         // Use the cc.gl (a glow::Context) to create graphics shaders and buffers that you can use
         // for e.g. egui::PaintCallback.
-        let wreq_client = wreq::Client::builder()
-            .emulation(Emulation::Firefox151)
-            .build()
-            .expect("Failed to build the wreq client");
         let rt = runtime::Runtime::new().expect("Failed to create the tokio runtime");
-        let songs_path: Option<PathBuf> = cc
-            .storage
-            .and_then(|storage| eframe::get_value(storage, "murcott.songs_path"));
+        let songs_path: Option<PathBuf> = env::var_os("MURCOTT_SONGS_PATH")
+            .map(PathBuf::from)
+            .or_else(|| {
+                cc.storage
+                    .and_then(|storage| eframe::get_value(storage, "murcott.songs_path"))
+            });
         let songs = songs_path
             .as_ref()
             .map_or_else(Vec::new, |path| song::get_songs(path.as_path()));
-        let audio = audio::AudioPlayer::new().expect("failed to init audioplayer");
+
+        let keypair = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<Vec<u8>>(storage, "murcott.keypair"))
+            .and_then(|bytes| Keypair::from_protobuf_encoding(&bytes).ok())
+            .unwrap_or_else(Keypair::generate_ed25519);
+
+        let audio = audio::AudioPlayer::new();
         audio.set_volume(0.5);
+
+        let (net_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, net_rx) = mpsc::unbounded_channel();
+        let egui_ctx = cc.egui_ctx.clone();
+
+        let songs_clone = songs.clone();
+        let keypair_clone = keypair.clone();
+        rt.spawn(async move {
+            if let Err(err) =
+                network::network(songs_clone, keypair_clone, cmd_rx, event_tx, egui_ctx).await
+            {
+                eprintln!("Network error: {err:#}");
+            }
+        });
+
         Self {
             welcome: false,
             show_settings: false,
             show_downloads: false,
-            wreq_client,
-            rt,
+            _rt: rt,
+            net_tx,
+            net_rx,
             downloads_query: String::new(),
+            search_results: Vec::new(),
+            downloads: HashMap::new(),
             songs,
             songs_path,
+            keypair,
             progress: 0.0,
             prev_volume: 0.0,
             volume: 0.5,
@@ -70,7 +108,7 @@ impl MurcottApp {
     }
 
     pub fn next_song(&mut self) {
-        if self.songs.is_empty() {
+        if self.songs_path.is_none() || self.songs.is_empty() {
             return;
         }
         let next = (self.current_song + 1) % self.songs.len();
@@ -78,7 +116,7 @@ impl MurcottApp {
     }
 
     pub fn prev_song(&mut self) {
-        if self.songs.is_empty() {
+        if self.songs_path.is_none() || self.songs.is_empty() {
             return;
         }
         let prev = if self.current_song == 0 || self.current_song >= self.songs.len() {
@@ -88,6 +126,51 @@ impl MurcottApp {
         };
         self.play_song(prev);
     }
+
+    fn handle_network_events(&mut self) {
+        while let Ok(event) = self.net_rx.try_recv() {
+            match event {
+                network::Event::SearchResults { peer, songs } => {
+                    for song in songs {
+                        self.search_results.push((peer, song));
+                    }
+                }
+                network::Event::DownloadProgress {
+                    hash,
+                    received_bytes,
+                    total_bytes,
+                } => {
+                    self.downloads.insert(
+                        hash,
+                        DownloadStatus::InProgress {
+                            received_bytes,
+                            total_bytes,
+                        },
+                    );
+                }
+                network::Event::DownloadFinished { hash, path } => {
+                    self.downloads.insert(hash, DownloadStatus::Finished);
+                    if let Some(new_song) = song::parse_song(&path) {
+                        if let Some(existing) = self
+                            .songs
+                            .iter_mut()
+                            .find(|local| local.path == new_song.path)
+                        {
+                            *existing = new_song;
+                        } else {
+                            self.songs.push(new_song);
+                        }
+                        let _ = self
+                            .net_tx
+                            .send(network::Command::UpdateSongs(self.songs.clone()));
+                    }
+                }
+                network::Event::DownloadFailed { hash, error } => {
+                    self.downloads.insert(hash, DownloadStatus::Failed(error));
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for MurcottApp {
@@ -95,9 +178,15 @@ impl eframe::App for MurcottApp {
         if let Some(path) = &self.songs_path {
             eframe::set_value(storage, "murcott.songs_path", path);
         }
+        if let Ok(bytes) = self.keypair.to_protobuf_encoding() {
+            eframe::set_value(storage, "murcott.keypair", &bytes);
+        }
     }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.songs.is_empty() {
+        self.handle_network_events();
+
+        if self.songs_path.is_none() {
             self.welcome = true;
             ui::welcome::build(self, ui);
             return;
