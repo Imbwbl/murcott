@@ -1,0 +1,38 @@
+services:
+  murcott-1:
+    build: .
+    container_name: murcott-1
+    environment:
+      MURCOTT_APP_NAME: murcott-1
+      MURCOTT_SONGS_PATH: /music
+      MURCOTT_SEED_SONG: "Aria Demo|Client One|Test Album|aria_demo.wav"
+    ports:
+      - "6081:6080"
+    volumes:
+      - ./docker/music-1:/music
+      - murcott-1-data:/root/.local/share
+    networks:
+      - murcott-net
+
+  murcott-2:
+    build: .
+    container_name: murcott-2
+    environment:
+      MURCOTT_APP_NAME: murcott-2
+      MURCOTT_SONGS_PATH: /music
+      MURCOTT_SEED_SONG: "Neon Pulse|Client Two|Test Album|neon_pulse.wav"
+    ports:
+      - "6082:6080"
+    volumes:
+      - ./docker/music-2:/music
+      - murcott-2-data:/root/.local/share
+    networks:
+      - murcott-net
+
+networks:
+  murcott-net:
+    driver: bridge
+
+volumes:
+  murcott-1-data:
+  murcott-2-data:

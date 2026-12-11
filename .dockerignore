@@ -1,0 +1,5 @@
+target/
+.git/
+doc/
+docker/music-*/
+*.zip
