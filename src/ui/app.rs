@@ -195,7 +195,7 @@ impl eframe::App for MurcottApp {
         ui::downloads::build(self, ui);
         ui::top_panel::build(self, ui);
         ui::bottom_pannel::build(self, ui, &self.songs.clone());
-        ui::left_panel::build(ui);
+        ui::left_panel::build(ui, &self.songs.clone());
         ui::central_panel::build(self, ui, &self.songs.clone());
     }
 }
