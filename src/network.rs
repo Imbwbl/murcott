@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use eframe::egui;
@@ -28,18 +29,36 @@ use crate::{
 const PROTOCOL: StreamProtocol = StreamProtocol::new("/murcott/music/1.0.0");
 const CHUNK_SIZE: u64 = 256 * 1024;
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    ping: ping::Behaviour,
-    mdns: MdnsBehaviour,
-    request_response: cbor::Behaviour<music::Request, music::Response>,
+#[expect(
+    unreachable_code,
+    reason = "libp2p generates unreachable branches for the mDNS dummy handler"
+)]
+mod behaviour {
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) ping: ping::Behaviour,
+        pub(super) mdns: MdnsBehaviour,
+        pub(super) request_response: cbor::Behaviour<music::Request, music::Response>,
+    }
 }
+use behaviour::{Behaviour, BehaviourEvent};
 
 impl Behaviour {
     fn new(peer_id: PeerId) -> anyhow::Result<Self> {
         Ok(Self {
             ping: ping::Behaviour::default(),
-            mdns: MdnsBehaviour::new(mdns::Config::default(), peer_id)?,
+            // Idle QUIC connections can close while the library is still online.
+            // Allow two missed announcements before expiring its last address.
+            mdns: MdnsBehaviour::new(
+                mdns::Config {
+                    query_interval: Duration::from_millis(1500),
+                    ttl: Duration::from_secs(5),
+                    ..mdns::Config::default()
+                },
+                peer_id,
+            )?,
             request_response: cbor::Behaviour::new(
                 [(PROTOCOL, ProtocolSupport::Full)],
                 request_response::Config::default(),
@@ -49,7 +68,7 @@ impl Behaviour {
 }
 
 pub enum Command {
-    Search(String),
+    Refresh,
     UpdateSongs(Vec<FileSong>),
     Download {
         peer: PeerId,
@@ -59,10 +78,11 @@ pub enum Command {
 }
 
 pub enum Event {
-    SearchResults {
+    Catalogue {
         peer: PeerId,
         songs: Vec<music::Song>,
     },
+    LibraryRemoved(PeerId),
     DownloadProgress {
         hash: String,
         received_bytes: u64,
@@ -170,7 +190,8 @@ impl ActiveDownload {
 
 struct NetworkState {
     songs: Vec<FileSong>,
-    peers: HashSet<PeerId>,
+    pending_catalogues: HashMap<OutboundRequestId, PeerId>,
+    libraries: HashSet<PeerId>,
     downloads: HashMap<OutboundRequestId, ActiveDownload>,
     event_tx: mpsc::UnboundedSender<Event>,
     egui_ctx: egui::Context,
@@ -294,12 +315,28 @@ fn handle_event(
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(list))) => {
             for (peer_id, _multiaddr) in list {
                 println!("Nouveau pair découvert : {peer_id}");
-                state.peers.insert(peer_id);
+                if !state.libraries.contains(&peer_id)
+                    && !state.pending_catalogues.values().any(|id| *id == peer_id)
+                {
+                    let id = request_catalogue(swarm, &peer_id);
+                    state.pending_catalogues.insert(id, peer_id);
+                }
             }
         }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Expired(list))) => {
             for (peer_id, _multiaddr) in list {
-                state.peers.remove(&peer_id);
+                if swarm
+                    .behaviour()
+                    .mdns
+                    .discovered_nodes()
+                    .any(|id| *id == peer_id)
+                {
+                    continue;
+                }
+                state.pending_catalogues.retain(|_, id| *id != peer_id);
+                if state.libraries.remove(&peer_id) {
+                    state.emit(Event::LibraryRemoved(peer_id));
+                }
             }
         }
         SwarmEvent::Behaviour(BehaviourEvent::RequestResponse(req_res_event)) => {
@@ -328,6 +365,12 @@ fn handle_outbound_failure(
     error: &OutboundFailure,
     state: &mut NetworkState,
 ) {
+    if let Some(peer) = state.pending_catalogues.remove(&request_id) {
+        if state.libraries.remove(&peer) {
+            state.emit(Event::LibraryRemoved(peer));
+        }
+        return;
+    }
     let Some(download) = state.downloads.remove(&request_id) else {
         return;
     };
@@ -420,17 +463,18 @@ fn handle_response(
     response: music::Response,
     state: &mut NetworkState,
 ) {
-    match response.body {
-        Some(music::response::Body::SearchResponse(search_res)) => {
-            state.emit(Event::SearchResults {
+    if state.pending_catalogues.remove(&request_id) == Some(peer) {
+        if let Some(music::response::Body::SearchResponse(result)) = response.body {
+            state.libraries.insert(peer);
+            state.emit(Event::Catalogue {
                 peer,
-                songs: search_res.songs,
+                songs: result.songs,
             });
         }
-        Some(music::response::Body::MusicResponse(music_res)) => {
-            handle_music_response(swarm, request_id, &music_res, state);
-        }
-        None => println!("empty envelope"),
+        return;
+    }
+    if let Some(music::response::Body::MusicResponse(chunk)) = response.body {
+        handle_music_response(swarm, request_id, &chunk, state);
     }
 }
 
@@ -492,18 +536,24 @@ fn handle_music_response(
     state.emit(progress_event);
 }
 
+fn request_catalogue(swarm: &mut Swarm<Behaviour>, peer: &PeerId) -> OutboundRequestId {
+    let search = music::SearchRequest::default();
+    let body = music::request::Body::SearchRequest(search);
+    swarm
+        .behaviour_mut()
+        .request_response
+        .send_request(peer, music::Request { body: Some(body) })
+}
+
 fn handle_command(swarm: &mut Swarm<Behaviour>, command: Command, state: &mut NetworkState) {
     match command {
-        Command::Search(query) => {
-            let search_request = music::SearchRequest { query };
-            let body = music::request::Body::SearchRequest(search_request);
-            let request = music::Request { body: Some(body) };
-
-            for peer_id in &state.peers {
-                swarm
-                    .behaviour_mut()
-                    .request_response
-                    .send_request(peer_id, request.clone());
+        Command::Refresh => {
+            let peers: HashSet<_> = swarm.behaviour().mdns.discovered_nodes().copied().collect();
+            for peer in peers {
+                if !state.pending_catalogues.values().any(|id| *id == peer) {
+                    let id = request_catalogue(swarm, &peer);
+                    state.pending_catalogues.insert(id, peer);
+                }
             }
         }
         Command::UpdateSongs(songs) => {
@@ -556,7 +606,8 @@ pub async fn network(
     let mut swarm = build_swarm(keypair)?;
     let mut state = NetworkState {
         songs,
-        peers: HashSet::new(),
+        pending_catalogues: HashMap::new(),
+        libraries: HashSet::new(),
         downloads: HashMap::new(),
         event_tx,
         egui_ctx,
@@ -576,4 +627,113 @@ pub async fn network(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{sleep, timeout};
+
+    #[tokio::test]
+    #[ignore = "requires multicast and UDP on a local network"]
+    async fn idle_library_stays_visible_until_its_last_address_expires() {
+        let key = Keypair::generate_ed25519();
+        let source = key.public().to_peer_id();
+        let (stop, commands) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(network(
+            Vec::new(),
+            key,
+            commands,
+            tx,
+            egui::Context::default(),
+        ));
+        let (_reader, commands) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(network(
+            Vec::new(),
+            Keypair::generate_ed25519(),
+            commands,
+            tx,
+            egui::Context::default(),
+        ));
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if matches!(events.recv().await.expect("reader stopped"), Event::Catalogue {peer,..} if peer==source) {
+                    break;
+                }
+            }
+        }).await.expect("source not discovered");
+
+        // Wait beyond the default swarm idle timeout and two mDNS lifetimes.
+        sleep(Duration::from_secs(12)).await;
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event,Event::LibraryRemoved(peer) if peer==source),
+                "idle source disappeared"
+            );
+        }
+        drop(stop);
+        task.await.expect("source task").expect("source shutdown");
+        timeout(Duration::from_secs(7),async{
+            loop {
+                if matches!(events.recv().await.expect("reader stopped"),Event::LibraryRemoved(peer) if peer==source){break;}
+            }
+        }).await.expect("offline source still visible");
+        reader.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires multicast and UDP on a local network"]
+    async fn loads_catalogues_on_discovery_and_replaces_them_on_refresh() {
+        let mut nodes = Vec::new();
+        for title in ["first", "second", "reader"] {
+            let key = Keypair::generate_ed25519();
+            let peer = key.public().to_peer_id();
+            let (commands, rx) = mpsc::unbounded_channel();
+            let (tx, events) = mpsc::unbounded_channel();
+            let track = FileSong {
+                title: title.into(),
+                hash: title.into(),
+                artist: String::new(),
+                album: String::new(),
+                track: 1,
+                length_secs: 1,
+                size_bytes: 0,
+                filename: String::new(),
+                path: PathBuf::new(),
+            };
+            let task = tokio::spawn(network(vec![track], key, rx, tx, egui::Context::default()));
+            nodes.push((peer, commands, events, task));
+        }
+        let (_, commands, mut events, _task) = nodes.pop().expect("reader");
+        timeout(Duration::from_secs(30), async {
+            let first = nodes[0].0;
+            let second = nodes[1].0;
+            let mut pending = HashMap::from([(first, "first"), (second, "second")]);
+            while !pending.is_empty() {
+                if let Event::Catalogue { peer, songs } = events.recv().await.expect("discovery")
+                    && let Some(title) = pending.remove(&peer)
+                {
+                    assert_eq!(songs.len(), 1);
+                    assert_eq!(songs[0].title, title);
+                }
+            }
+            nodes[0]
+                .1
+                .send(Command::UpdateSongs(Vec::new()))
+                .expect("clear library");
+            loop {
+                commands.send(Command::Refresh).expect("refresh");
+                if let Event::Catalogue { peer, songs } = events.recv().await.expect("catalogue")
+                    && peer == first
+                    && songs.is_empty()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("local discovery and browsing");
+    }
 }

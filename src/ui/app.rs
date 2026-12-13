@@ -1,4 +1,8 @@
-use std::{collections::HashMap, env, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    env,
+    path::PathBuf,
+};
 
 use eframe::egui;
 use libp2p::{PeerId, identity::Keypair};
@@ -15,15 +19,83 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Local,
+    #[default]
+    All,
+    Library(PeerId),
+}
+
+pub struct Entry {
+    pub song: music::Song,
+    text: String,
+}
+
+impl Entry {
+    fn new(song: music::Song) -> Self {
+        let text = format!("{} {} {}", song.title, song.artist, song.album).to_lowercase();
+        Self { song, text }
+    }
+}
+
+#[derive(Default)]
+pub struct Browser {
+    pub libraries: BTreeMap<PeerId, Vec<Entry>>,
+    pub view: View,
+    pub query: String,
+    pub results: Vec<(Option<PeerId>, usize)>,
+}
+
+impl Browser {
+    pub fn filter(&mut self, local: &[song::Song]) {
+        self.results.clear();
+        let query = self.query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let matches = |text: &str| terms.iter().all(|term| text.contains(term));
+        if self.view == View::All {
+            for (index, track) in local.iter().enumerate() {
+                if terms.is_empty()
+                    || matches(
+                        &format!("{} {} {}", track.title, track.artist, track.album).to_lowercase(),
+                    )
+                {
+                    self.results.push((None, index));
+                }
+            }
+        }
+        for (&peer, entries) in &self.libraries {
+            if self.view == View::All || self.view == View::Library(peer) {
+                for (index, entry) in entries.iter().enumerate() {
+                    if self.view == View::Library(peer) || matches(&entry.text) {
+                        self.results.push((Some(peer), index));
+                    }
+                }
+            }
+        }
+    }
+
+    fn update(&mut self, peer: PeerId, songs: Option<Vec<music::Song>>, local: &[song::Song]) {
+        if let Some(songs) = songs {
+            self.libraries
+                .insert(peer, songs.into_iter().map(Entry::new).collect());
+        } else {
+            self.libraries.remove(&peer);
+            if self.view == View::Library(peer) {
+                self.view = View::All;
+            }
+        }
+        self.filter(local);
+    }
+}
+
 pub struct MurcottApp {
+    pub browser: Browser,
     pub welcome: bool,
     pub show_settings: bool,
-    pub show_downloads: bool,
     _rt: runtime::Runtime,
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
-    pub downloads_query: String,
-    pub search_results: Vec<(PeerId, music::Song)>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
@@ -75,15 +147,15 @@ impl MurcottApp {
             }
         });
 
+        let mut browser = Browser::default();
+        browser.filter(&songs);
         Self {
+            browser,
             welcome: false,
             show_settings: false,
-            show_downloads: false,
             _rt: rt,
             net_tx,
             net_rx,
-            downloads_query: String::new(),
-            search_results: Vec::new(),
             downloads: HashMap::new(),
             songs,
             songs_path,
@@ -127,13 +199,19 @@ impl MurcottApp {
         self.play_song(prev);
     }
 
+    pub fn select_library(&mut self, view: View) {
+        self.browser.view = view;
+        self.browser.filter(&self.songs);
+    }
+
     fn handle_network_events(&mut self) {
         while let Ok(event) = self.net_rx.try_recv() {
             match event {
-                network::Event::SearchResults { peer, songs } => {
-                    for song in songs {
-                        self.search_results.push((peer, song));
-                    }
+                network::Event::Catalogue { peer, songs } => {
+                    self.browser.update(peer, Some(songs), &self.songs);
+                }
+                network::Event::LibraryRemoved(peer) => {
+                    self.browser.update(peer, None, &self.songs);
                 }
                 network::Event::DownloadProgress {
                     hash,
@@ -160,6 +238,7 @@ impl MurcottApp {
                         } else {
                             self.songs.push(new_song);
                         }
+                        self.browser.filter(&self.songs);
                         let _ = self
                             .net_tx
                             .send(network::Command::UpdateSongs(self.songs.clone()));
@@ -192,10 +271,66 @@ impl eframe::App for MurcottApp {
             return;
         }
         ui::settings::build(self, ui);
-        ui::downloads::build(self, ui);
         ui::top_panel::build(self, ui);
         ui::bottom_pannel::build(self, ui, &self.songs.clone());
-        ui::left_panel::build(ui, &self.songs.clone());
-        ui::central_panel::build(self, ui, &self.songs.clone());
+        ui::left_panel::build(ui, self);
+        if self.browser.view == View::Local {
+            ui::central_panel::build(self, ui, &self.songs.clone());
+        } else {
+            ui::downloads::build(self, ui);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browsing_a_user_shows_all_tracks_and_keeps_the_search() {
+        let mut browser = Browser {
+            query: "blue".into(),
+            ..Browser::default()
+        };
+        let peer = PeerId::random();
+        let tracks = ["Blue", "Green"].map(|title| music::Song {
+            title: title.into(),
+            ..Default::default()
+        });
+        browser.update(peer, Some(tracks.into()), &[]);
+        assert_eq!(browser.results, vec![(Some(peer), 0)]);
+        browser.view = View::Library(peer);
+        browser.filter(&[]);
+        assert_eq!(browser.results.len(), 2);
+        browser.view = View::All;
+        browser.filter(&[]);
+        assert_eq!(browser.results, vec![(Some(peer), 0)]);
+    }
+
+    #[test]
+    fn searches_cached_libraries_and_removes_stale_tracks() {
+        let mut browser = Browser {
+            view: View::All,
+            query: "blue SKY".into(),
+            ..Browser::default()
+        };
+        let first = PeerId::random();
+        let second = PeerId::random();
+        let track = music::Song {
+            title: "Blue".into(),
+            artist: "Sky".into(),
+            ..Default::default()
+        };
+        for peer in [first, second] {
+            browser.update(peer, Some(vec![track.clone()]), &[]);
+        }
+        assert_eq!(browser.results.len(), 2);
+        browser.view = View::Library(first);
+        browser.filter(&[]);
+        assert_eq!(browser.results, vec![(Some(first), 0)]);
+        browser.update(first, None, &[]);
+        assert_eq!(browser.results, vec![(Some(second), 0)]);
+        browser.update(second, Some(Vec::new()), &[]);
+        assert_eq!(browser.results, vec![]);
     }
 }

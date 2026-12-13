@@ -20,6 +20,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 if let Some(folder) = dialog.pick_folder() {
                     app.songs = song::get_songs(&folder);
                     app.songs_path = Some(folder);
+                    app.browser.filter(&app.songs);
                     let _ = app
                         .net_tx
                         .send(network::Command::UpdateSongs(app.songs.clone()));
