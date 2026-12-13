@@ -58,11 +58,7 @@ impl Behaviour {
 }
 
 pub enum Command {
-    Search {
-        peer: PeerId,
-        query: String,
-        generation: u64,
-    },
+    Refresh,
     UpdateSongs(Vec<FileSong>),
     Download {
         peer: PeerId,
@@ -72,17 +68,11 @@ pub enum Command {
 }
 
 pub enum Event {
-    LibraryAvailable(PeerId),
-    LibraryRemoved(PeerId),
-    SearchFailed {
-        generation: u64,
-        error: String,
-    },
-    SearchResults {
-        generation: u64,
+    Catalogue {
         peer: PeerId,
         songs: Vec<music::Song>,
     },
+    LibraryRemoved(PeerId),
     DownloadProgress {
         hash: String,
         received_bytes: u64,
@@ -190,22 +180,14 @@ impl ActiveDownload {
 
 struct NetworkState {
     songs: Vec<FileSong>,
-    probes: HashMap<OutboundRequestId, PeerId>,
+    pending_catalogues: HashMap<OutboundRequestId, PeerId>,
     libraries: HashSet<PeerId>,
-    search: Option<(OutboundRequestId, u64)>,
     downloads: HashMap<OutboundRequestId, ActiveDownload>,
     event_tx: mpsc::UnboundedSender<Event>,
     egui_ctx: egui::Context,
 }
 
 impl NetworkState {
-    fn take_search(&mut self, id: OutboundRequestId) -> Option<u64> {
-        if self.search?.0 != id {
-            return None;
-        }
-        self.search.take().map(|(_, generation)| generation)
-    }
-
     fn emit(&self, event: Event) {
         let _ = self.event_tx.send(event);
         self.egui_ctx.request_repaint();
@@ -324,10 +306,10 @@ fn handle_event(
             for (peer_id, _multiaddr) in list {
                 println!("Nouveau pair découvert : {peer_id}");
                 if !state.libraries.contains(&peer_id)
-                    && !state.probes.values().any(|id| *id == peer_id)
+                    && !state.pending_catalogues.values().any(|id| *id == peer_id)
                 {
-                    let id = request_catalogue(swarm, &peer_id, String::new(), Some(true));
-                    state.probes.insert(id, peer_id);
+                    let id = request_catalogue(swarm, &peer_id);
+                    state.pending_catalogues.insert(id, peer_id);
                 }
             }
         }
@@ -341,7 +323,7 @@ fn handle_event(
                 {
                     continue;
                 }
-                state.probes.retain(|_, id| *id != peer_id);
+                state.pending_catalogues.retain(|_, id| *id != peer_id);
                 if state.libraries.remove(&peer_id) {
                     state.emit(Event::LibraryRemoved(peer_id));
                 }
@@ -373,12 +355,10 @@ fn handle_outbound_failure(
     error: &OutboundFailure,
     state: &mut NetworkState,
 ) {
-    state.probes.remove(&request_id);
-    if let Some(generation) = state.take_search(request_id) {
-        state.emit(Event::SearchFailed {
-            generation,
-            error: error.to_string(),
-        });
+    if let Some(peer) = state.pending_catalogues.remove(&request_id) {
+        if state.libraries.remove(&peer) {
+            state.emit(Event::LibraryRemoved(peer));
+        }
         return;
     }
     let Some(download) = state.downloads.remove(&request_id) else {
@@ -401,14 +381,10 @@ fn handle_request(
 ) {
     match request.body {
         Some(music::request::Body::SearchRequest(search_req)) => {
-            let matching_songs = if search_req.probe == Some(true) {
-                Vec::new()
-            } else {
-                search_songs(songs, &search_req.query)
-                    .into_iter()
-                    .map(FileSong::into_music_song)
-                    .collect()
-            };
+            let matching_songs = search_songs(songs, &search_req.query)
+                .into_iter()
+                .map(FileSong::into_music_song)
+                .collect();
             let search_response = music::SearchResponse {
                 songs: matching_songs,
             };
@@ -477,29 +453,13 @@ fn handle_response(
     response: music::Response,
     state: &mut NetworkState,
 ) {
-    if state.probes.remove(&request_id) == Some(peer) {
-        if matches!(
-            response.body,
-            Some(music::response::Body::SearchResponse(_))
-        ) {
+    if state.pending_catalogues.remove(&request_id) == Some(peer) {
+        if let Some(music::response::Body::SearchResponse(result)) = response.body {
             state.libraries.insert(peer);
-            state.emit(Event::LibraryAvailable(peer));
-        }
-        return;
-    }
-    if let Some(generation) = state.take_search(request_id) {
-        match response.body {
-            Some(music::response::Body::SearchResponse(result)) => {
-                state.emit(Event::SearchResults {
-                    generation,
-                    peer,
-                    songs: result.songs,
-                });
-            }
-            _ => state.emit(Event::SearchFailed {
-                generation,
-                error: "Invalid library response".into(),
-            }),
+            state.emit(Event::Catalogue {
+                peer,
+                songs: result.songs,
+            });
         }
         return;
     }
@@ -566,13 +526,8 @@ fn handle_music_response(
     state.emit(progress_event);
 }
 
-fn request_catalogue(
-    swarm: &mut Swarm<Behaviour>,
-    peer: &PeerId,
-    query: String,
-    probe: Option<bool>,
-) -> OutboundRequestId {
-    let search = music::SearchRequest { query, probe };
+fn request_catalogue(swarm: &mut Swarm<Behaviour>, peer: &PeerId) -> OutboundRequestId {
+    let search = music::SearchRequest::default();
     let body = music::request::Body::SearchRequest(search);
     swarm
         .behaviour_mut()
@@ -582,13 +537,14 @@ fn request_catalogue(
 
 fn handle_command(swarm: &mut Swarm<Behaviour>, command: Command, state: &mut NetworkState) {
     match command {
-        Command::Search {
-            peer,
-            query,
-            generation,
-        } => {
-            let id = request_catalogue(swarm, &peer, query, None);
-            state.search = Some((id, generation));
+        Command::Refresh => {
+            let peers: HashSet<_> = swarm.behaviour().mdns.discovered_nodes().copied().collect();
+            for peer in peers {
+                if !state.pending_catalogues.values().any(|id| *id == peer) {
+                    let id = request_catalogue(swarm, &peer);
+                    state.pending_catalogues.insert(id, peer);
+                }
+            }
         }
         Command::UpdateSongs(songs) => {
             state.songs = songs;
@@ -640,9 +596,8 @@ pub async fn network(
     let mut swarm = build_swarm(keypair)?;
     let mut state = NetworkState {
         songs,
-        probes: HashMap::new(),
+        pending_catalogues: HashMap::new(),
         libraries: HashSet::new(),
-        search: None,
         downloads: HashMap::new(),
         event_tx,
         egui_ctx,
@@ -672,7 +627,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires multicast and UDP on a local network"]
-    async fn browses_only_the_selected_library() {
+    async fn loads_catalogues_on_discovery_and_replaces_them_on_refresh() {
         let mut nodes = Vec::new();
         for title in ["first", "second", "reader"] {
             let key = Keypair::generate_ed25519();
@@ -695,44 +650,28 @@ mod tests {
         }
         let (_, commands, mut events, _task) = nodes.pop().expect("reader");
         timeout(Duration::from_secs(30), async {
-            let mut pending = HashSet::from([nodes[0].0, nodes[1].0]);
+            let first = nodes[0].0;
+            let second = nodes[1].0;
+            let mut pending = HashMap::from([(first, "first"), (second, "second")]);
             while !pending.is_empty() {
-                if let Event::LibraryAvailable(peer) = events.recv().await.expect("discovery") {
-                    pending.remove(&peer);
+                if let Event::Catalogue { peer, songs } = events.recv().await.expect("discovery")
+                    && let Some(title) = pending.remove(&peer)
+                {
+                    assert_eq!(songs.len(), 1);
+                    assert_eq!(songs[0].title, title);
                 }
             }
-            for (generation, peer, query, expected) in [
-                (1, nodes[0].0, "", Some("first")),
-                (2, nodes[1].0, "", Some("second")),
-                (3, nodes[1].0, "first", None),
-            ] {
-                commands
-                    .send(Command::Search {
-                        peer,
-                        query: query.into(),
-                        generation,
-                    })
-                    .expect("search");
-                loop {
-                    match events.recv().await.expect("response") {
-                        Event::SearchResults {
-                            generation: id,
-                            peer: source,
-                            songs,
-                        } => {
-                            assert_eq!((id, source), (generation, peer));
-                            assert_eq!(
-                                songs
-                                    .iter()
-                                    .map(|song| song.title.as_str())
-                                    .collect::<Vec<_>>(),
-                                expected.into_iter().collect::<Vec<_>>()
-                            );
-                            break;
-                        }
-                        Event::SearchFailed { error, .. } => panic!("{error}"),
-                        _ => {}
-                    }
+            nodes[0]
+                .1
+                .send(Command::UpdateSongs(Vec::new()))
+                .expect("clear library");
+            loop {
+                commands.send(Command::Refresh).expect("refresh");
+                if let Event::Catalogue { peer, songs } = events.recv().await.expect("catalogue")
+                    && peer == first
+                    && songs.is_empty()
+                {
+                    break;
                 }
             }
         })

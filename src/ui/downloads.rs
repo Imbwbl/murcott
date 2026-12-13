@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use egui_extras::{Column, TableBuilder};
+use std::collections::HashSet;
 
 use eframe::egui;
-use libp2p::PeerId;
 
 use crate::{
-    music, network, song,
-    ui::app::{DownloadStatus, MurcottApp},
+    network,
+    ui::app::{DownloadStatus, MurcottApp, View},
 };
 
 fn format_size(bytes: u64) -> String {
@@ -64,83 +64,110 @@ fn render_status_cell(
     }
 }
 
-fn render_results(
-    search_results: &[(PeerId, music::Song)],
-    local_songs: &[song::Song],
-    downloads: &HashMap<String, DownloadStatus>,
-    ui: &mut egui::Ui,
-) -> Option<(PeerId, music::Song)> {
-    let mut download_to_start = None;
-
-    egui::ScrollArea::vertical()
-        .max_height(300.0)
-        .show(ui, |ui| {
-            egui::Grid::new("downloads_results")
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Title");
-                    ui.strong("Artist");
-                    ui.strong("Album");
-                    ui.strong("Length");
-                    ui.strong("Size");
-                    ui.strong("Status");
-                    ui.end_row();
-
-                    for (peer, song) in search_results {
-                        ui.label(&song.title);
-                        ui.label(&song.artist);
-                        ui.label(&song.album);
-                        ui.label(format!(
-                            "{}:{:02}",
-                            song.length_secs / 60,
-                            song.length_secs % 60
-                        ));
-                        ui.label(format_size(song.size_bytes));
-
-                        let already_local = local_songs.iter().any(|local| local.hash == song.hash);
-                        if render_status_cell(ui, downloads.get(&song.hash), already_local) {
-                            download_to_start = Some((*peer, song.clone()));
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-
-    download_to_start
+fn search_bar(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    let browser = &mut app.browser;
+    let heading = match browser.view {
+        View::Local => return,
+        View::All => "All libraries".to_owned(),
+        View::Library(peer) => super::left_panel::label(peer),
+    };
+    ui.heading(heading);
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::TextEdit::singleline(&mut browser.query).hint_text("Search all libraries"))
+            .changed()
+        {
+            if !browser.query.is_empty() {
+                browser.view = View::All;
+            }
+            browser.filter(&app.songs);
+        }
+        if ui.button("Refresh").clicked() {
+            let _ = app.net_tx.send(network::Command::Refresh);
+        }
+    });
 }
 
 pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     let mut download_to_start = None;
-
+    let mut play = None;
     egui::CentralPanel::default().show(ui, |ui| {
-        if let Some(peer) = app.browser.selected {
-            ui.heading(super::left_panel::label(peer));
-        }
-        ui.horizontal(|ui| {
-            let input_response = ui.add(
-                egui::TextEdit::singleline(&mut app.downloads_query).font(egui::TextStyle::Heading),
-            );
-            let submitted = ui.button("Search").clicked()
-                || (input_response.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-            if submitted {
-                app.search_library();
-            }
-        });
-
-        ui.separator();
-
-        if app.browser.loading {
-            ui.spinner();
-        } else if let Some(error) = &app.browser.error {
-            ui.label(error);
-        } else if app.search_results.is_empty() {
+        search_bar(app, ui);
+        let browser = &app.browser;
+        if browser.results.is_empty() {
             ui.label("No results");
-        } else {
-            download_to_start = render_results(&app.search_results, &app.songs, &app.downloads, ui);
+            return;
         }
+        let local: HashSet<_> = app.songs.iter().map(|track| track.hash.as_str()).collect();
+        let headers = [
+            "Library", "Title", "Artist", "Album", "Length", "Size", "Status",
+        ];
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .columns(Column::initial(110.0).clip(true), headers.len())
+            .header(22.0, |mut row| {
+                for name in headers {
+                    row.col(|ui| {
+                        ui.strong(name);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(24.0, browser.results.len(), |mut row| {
+                    let (source, index) = browser.results[row.index()];
+                    let (library, title, artist, album, length, size) = if let Some(peer) = source {
+                        let track = &browser.libraries[&peer][index].song;
+                        (
+                            super::left_panel::label(peer),
+                            &track.title,
+                            &track.artist,
+                            &track.album,
+                            track.length_secs,
+                            track.size_bytes,
+                        )
+                    } else {
+                        let track = &app.songs[index];
+                        (
+                            "My library".to_owned(),
+                            &track.title,
+                            &track.artist,
+                            &track.album,
+                            track.length_secs,
+                            track.size_bytes,
+                        )
+                    };
+                    for value in [&library, title, artist, album] {
+                        row.col(|ui| {
+                            ui.label(value).on_hover_text(value);
+                        });
+                    }
+                    row.col(|ui| {
+                        ui.label(format!("{}:{:02}", length / 60, length % 60));
+                    });
+                    row.col(|ui| {
+                        ui.label(format_size(size));
+                    });
+                    row.col(|ui| {
+                        if let Some(peer) = source {
+                            let track = &browser.libraries[&peer][index].song;
+                            if render_status_cell(
+                                ui,
+                                app.downloads.get(&track.hash),
+                                local.contains(track.hash.as_str()),
+                            ) {
+                                download_to_start = Some((peer, track.clone()));
+                            }
+                        } else if ui.button("Play").clicked() {
+                            play = Some(index);
+                        }
+                    });
+                });
+            });
     });
-
+    if let Some(index) = play {
+        app.play_song(index);
+    }
     if let Some((peer, song)) = download_to_start
         && let Some(dest_dir) = app.songs_path.clone()
     {

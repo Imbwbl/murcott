@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     env,
     path::PathBuf,
 };
@@ -19,18 +19,73 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Local,
+    All,
+    Library(PeerId),
+}
+
+pub struct Entry {
+    pub song: music::Song,
+    text: String,
+}
+
+impl Entry {
+    fn new(song: music::Song) -> Self {
+        let text = format!("{} {} {}", song.title, song.artist, song.album).to_lowercase();
+        Self { song, text }
+    }
+}
+
 #[derive(Default)]
 pub struct Browser {
-    pub libraries: BTreeSet<PeerId>,
-    pub selected: Option<PeerId>,
-    pub generation: u64,
-    pub loading: bool,
-    pub error: Option<String>,
+    pub libraries: BTreeMap<PeerId, Vec<Entry>>,
+    pub view: View,
+    pub query: String,
+    pub results: Vec<(Option<PeerId>, usize)>,
 }
 
 impl Browser {
-    fn accepts(&self, peer: PeerId, generation: u64) -> bool {
-        self.selected == Some(peer) && self.generation == generation
+    pub fn filter(&mut self, local: &[song::Song]) {
+        self.results.clear();
+        let query = self.query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let matches = |text: &str| terms.iter().all(|term| text.contains(term));
+        if self.view == View::All {
+            for (index, track) in local.iter().enumerate() {
+                if terms.is_empty()
+                    || matches(
+                        &format!("{} {} {}", track.title, track.artist, track.album).to_lowercase(),
+                    )
+                {
+                    self.results.push((None, index));
+                }
+            }
+        }
+        for (&peer, entries) in &self.libraries {
+            if self.view == View::All || self.view == View::Library(peer) {
+                for (index, entry) in entries.iter().enumerate() {
+                    if matches(&entry.text) {
+                        self.results.push((Some(peer), index));
+                    }
+                }
+            }
+        }
+    }
+
+    fn update(&mut self, peer: PeerId, songs: Option<Vec<music::Song>>, local: &[song::Song]) {
+        if let Some(songs) = songs {
+            self.libraries
+                .insert(peer, songs.into_iter().map(Entry::new).collect());
+        } else {
+            self.libraries.remove(&peer);
+            if self.view == View::Library(peer) {
+                self.view = View::All;
+            }
+        }
+        self.filter(local);
     }
 }
 
@@ -41,8 +96,6 @@ pub struct MurcottApp {
     _rt: runtime::Runtime,
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
-    pub downloads_query: String,
-    pub search_results: Vec<(PeerId, music::Song)>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
@@ -101,8 +154,6 @@ impl MurcottApp {
             _rt: rt,
             net_tx,
             net_rx,
-            downloads_query: String::new(),
-            search_results: Vec::new(),
             downloads: HashMap::new(),
             songs,
             songs_path,
@@ -146,59 +197,20 @@ impl MurcottApp {
         self.play_song(prev);
     }
 
-    pub fn select_library(&mut self, peer: Option<PeerId>) {
-        self.browser.selected = peer;
-        self.downloads_query.clear();
-        self.search_library();
-    }
-
-    pub fn search_library(&mut self) {
-        self.search_results.clear();
-        self.browser.generation = self.browser.generation.wrapping_add(1);
-        self.browser.error = None;
-        self.browser.loading = false;
-        if let Some(peer) = self.browser.selected {
-            self.browser.loading = self
-                .net_tx
-                .send(network::Command::Search {
-                    peer,
-                    query: self.downloads_query.clone(),
-                    generation: self.browser.generation,
-                })
-                .is_ok();
-            if !self.browser.loading {
-                self.browser.error = Some("Network unavailable".into());
-            }
-        }
+    pub fn select_library(&mut self, view: View) {
+        self.browser.view = view;
+        self.browser.query.clear();
+        self.browser.filter(&self.songs);
     }
 
     fn handle_network_events(&mut self) {
         while let Ok(event) = self.net_rx.try_recv() {
             match event {
-                network::Event::LibraryAvailable(peer) => {
-                    self.browser.libraries.insert(peer);
+                network::Event::Catalogue { peer, songs } => {
+                    self.browser.update(peer, Some(songs), &self.songs);
                 }
                 network::Event::LibraryRemoved(peer) => {
-                    self.browser.libraries.remove(&peer);
-                    if self.browser.selected == Some(peer) {
-                        self.select_library(None);
-                    }
-                }
-                network::Event::SearchFailed { generation, error } => {
-                    if generation == self.browser.generation {
-                        self.browser.loading = false;
-                        self.browser.error = Some(error);
-                    }
-                }
-                network::Event::SearchResults {
-                    generation,
-                    peer,
-                    songs,
-                } => {
-                    if self.browser.accepts(peer, generation) {
-                        self.browser.loading = false;
-                        self.search_results = songs.into_iter().map(|song| (peer, song)).collect();
-                    }
+                    self.browser.update(peer, None, &self.songs);
                 }
                 network::Event::DownloadProgress {
                     hash,
@@ -225,6 +237,7 @@ impl MurcottApp {
                         } else {
                             self.songs.push(new_song);
                         }
+                        self.browser.filter(&self.songs);
                         let _ = self
                             .net_tx
                             .send(network::Command::UpdateSongs(self.songs.clone()));
@@ -260,10 +273,10 @@ impl eframe::App for MurcottApp {
         ui::top_panel::build(self, ui);
         ui::bottom_pannel::build(self, ui, &self.songs.clone());
         ui::left_panel::build(ui, self);
-        if self.browser.selected.is_some() {
-            ui::downloads::build(self, ui);
-        } else {
+        if self.browser.view == View::Local {
             ui::central_panel::build(self, ui, &self.songs.clone());
+        } else {
+            ui::downloads::build(self, ui);
         }
     }
 }
@@ -273,16 +286,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ignores_previous_library_and_previous_filter() {
-        let first = PeerId::random();
-        let second = PeerId::random();
-        let browser = Browser {
-            selected: Some(second),
-            generation: 3,
+    fn searches_cached_libraries_and_removes_stale_tracks() {
+        let mut browser = Browser {
+            view: View::All,
+            query: "blue SKY".into(),
             ..Browser::default()
         };
-        assert!(!browser.accepts(first, 1));
-        assert!(!browser.accepts(second, 2));
-        assert!(browser.accepts(second, 3));
+        let first = PeerId::random();
+        let second = PeerId::random();
+        let track = music::Song {
+            title: "Blue".into(),
+            artist: "Sky".into(),
+            ..Default::default()
+        };
+        for peer in [first, second] {
+            browser.update(peer, Some(vec![track.clone()]), &[]);
+        }
+        assert_eq!(browser.results.len(), 2);
+        browser.view = View::Library(first);
+        browser.filter(&[]);
+        assert_eq!(browser.results, vec![(Some(first), 0)]);
+        browser.update(first, None, &[]);
+        assert_eq!(browser.results, vec![(Some(second), 0)]);
+        browser.update(second, Some(Vec::new()), &[]);
+        assert_eq!(browser.results, vec![]);
     }
 }

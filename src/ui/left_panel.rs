@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui;
 
-use crate::ui::app::MurcottApp;
+use crate::ui::app::{MurcottApp, View};
 
 #[derive(Debug, Default)]
 struct Library {
@@ -40,12 +40,18 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
         .resizable(false)
         .show(ui, |ui| {
             if ui
-                .selectable_label(app.browser.selected.is_none(), "My library")
+                .selectable_label(app.browser.view == View::Local, "My library")
                 .clicked()
             {
-                app.select_library(None);
+                app.select_library(View::Local);
             }
             ui.heading("Network libraries");
+            if ui
+                .selectable_label(app.browser.view == View::All, "All libraries")
+                .clicked()
+            {
+                app.select_library(View::All);
+            }
             if app.browser.libraries.is_empty() {
                 ui.label("No libraries found");
             }
@@ -54,9 +60,9 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
                 .id_salt("network")
                 .max_height(180.0)
                 .show(ui, |ui| {
-                    for &peer in &app.browser.libraries {
+                    for &peer in app.browser.libraries.keys() {
                         if ui
-                            .selectable_label(app.browser.selected == Some(peer), label(peer))
+                            .selectable_label(app.browser.view == View::Library(peer), label(peer))
                             .on_hover_text(peer.to_string())
                             .clicked()
                         {
@@ -64,8 +70,8 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
                         }
                     }
                 });
-            if selected.is_some() {
-                app.select_library(selected);
+            if let Some(peer) = selected {
+                app.select_library(View::Library(peer));
             }
             ui.separator();
             ui.heading("Local artists");

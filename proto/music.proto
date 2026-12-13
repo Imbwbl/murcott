@@ -27,8 +27,6 @@ message Song {
 
 message SearchRequest {
     string query = 1;
-    // Probe for protocol support without returning the whole library.
-    optional bool probe = 2;
 }
 
 message SearchResponse {
