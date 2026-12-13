@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use eframe::egui;
@@ -48,7 +49,16 @@ impl Behaviour {
     fn new(peer_id: PeerId) -> anyhow::Result<Self> {
         Ok(Self {
             ping: ping::Behaviour::default(),
-            mdns: MdnsBehaviour::new(mdns::Config::default(), peer_id)?,
+            // Idle QUIC connections can close while the library is still online.
+            // Allow two missed announcements before expiring its last address.
+            mdns: MdnsBehaviour::new(
+                mdns::Config {
+                    query_interval: Duration::from_millis(1500),
+                    ttl: Duration::from_secs(5),
+                    ..mdns::Config::default()
+                },
+                peer_id,
+            )?,
             request_response: cbor::Behaviour::new(
                 [(PROTOCOL, ProtocolSupport::Full)],
                 request_response::Config::default(),
@@ -622,8 +632,56 @@ pub async fn network(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
+
+    #[tokio::test]
+    #[ignore = "requires multicast and UDP on a local network"]
+    async fn idle_library_stays_visible_until_its_last_address_expires() {
+        let key = Keypair::generate_ed25519();
+        let source = key.public().to_peer_id();
+        let (stop, commands) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(network(
+            Vec::new(),
+            key,
+            commands,
+            tx,
+            egui::Context::default(),
+        ));
+        let (_reader, commands) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(network(
+            Vec::new(),
+            Keypair::generate_ed25519(),
+            commands,
+            tx,
+            egui::Context::default(),
+        ));
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if matches!(events.recv().await.expect("reader stopped"), Event::Catalogue {peer,..} if peer==source) {
+                    break;
+                }
+            }
+        }).await.expect("source not discovered");
+
+        // Wait beyond the default swarm idle timeout and two mDNS lifetimes.
+        sleep(Duration::from_secs(12)).await;
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event,Event::LibraryRemoved(peer) if peer==source),
+                "idle source disappeared"
+            );
+        }
+        drop(stop);
+        task.await.expect("source task").expect("source shutdown");
+        timeout(Duration::from_secs(7),async{
+            loop {
+                if matches!(events.recv().await.expect("reader stopped"),Event::LibraryRemoved(peer) if peer==source){break;}
+            }
+        }).await.expect("offline source still visible");
+        reader.abort();
+    }
 
     #[tokio::test]
     #[ignore = "requires multicast and UDP on a local network"]
