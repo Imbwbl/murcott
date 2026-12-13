@@ -12,7 +12,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                         app.show_settings = true;
                         ui.close();
                     }
-                    if ui.button("Download musics").clicked() {
+                    if ui.button("Network search").clicked() {
                         app.select_library(View::All);
                         ui.close();
                     }

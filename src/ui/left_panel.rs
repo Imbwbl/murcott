@@ -21,7 +21,7 @@ struct Album {
 
 pub fn label(peer: libp2p::PeerId) -> String {
     let id = peer.to_string();
-    format!("Library {}", &id[id.len().saturating_sub(8)..])
+    id[id.len().saturating_sub(8)..].to_owned()
 }
 
 pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
@@ -40,40 +40,48 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
         .resizable(false)
         .show(ui, |ui| {
             if ui
+                .selectable_label(app.browser.view == View::All, "Network search")
+                .clicked()
+            {
+                app.select_library(View::All);
+            }
+            let mut selected = None;
+            ui.menu_button(
+                format!("Online users ({})", app.browser.libraries.len()),
+                |ui| {
+                    if app.browser.libraries.is_empty() {
+                        ui.label("No users online");
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("network")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for &peer in app.browser.libraries.keys() {
+                                if ui
+                                    .selectable_label(
+                                        app.browser.view == View::Library(peer),
+                                        label(peer),
+                                    )
+                                    .on_hover_text(peer.to_string())
+                                    .clicked()
+                                {
+                                    selected = Some(peer);
+                                    ui.close();
+                                }
+                            }
+                        });
+                },
+            );
+            if let Some(peer) = selected {
+                app.select_library(View::Library(peer));
+            }
+            ui.separator();
+            if ui
                 .selectable_label(app.browser.view == View::Local, "My library")
                 .clicked()
             {
                 app.select_library(View::Local);
             }
-            ui.heading("Network libraries");
-            if ui
-                .selectable_label(app.browser.view == View::All, "All libraries")
-                .clicked()
-            {
-                app.select_library(View::All);
-            }
-            if app.browser.libraries.is_empty() {
-                ui.label("No libraries found");
-            }
-            let mut selected = None;
-            egui::ScrollArea::vertical()
-                .id_salt("network")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for &peer in app.browser.libraries.keys() {
-                        if ui
-                            .selectable_label(app.browser.view == View::Library(peer), label(peer))
-                            .on_hover_text(peer.to_string())
-                            .clicked()
-                        {
-                            selected = Some(peer);
-                        }
-                    }
-                });
-            if let Some(peer) = selected {
-                app.select_library(View::Library(peer));
-            }
-            ui.separator();
             ui.heading("Local artists");
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (artist_name, artist) in &lib.artists {

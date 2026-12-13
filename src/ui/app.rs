@@ -21,8 +21,8 @@ pub enum DownloadStatus {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum View {
-    #[default]
     Local,
+    #[default]
     All,
     Library(PeerId),
 }
@@ -67,7 +67,7 @@ impl Browser {
         for (&peer, entries) in &self.libraries {
             if self.view == View::All || self.view == View::Library(peer) {
                 for (index, entry) in entries.iter().enumerate() {
-                    if matches(&entry.text) {
+                    if self.view == View::Library(peer) || matches(&entry.text) {
                         self.results.push((Some(peer), index));
                     }
                 }
@@ -147,8 +147,10 @@ impl MurcottApp {
             }
         });
 
+        let mut browser = Browser::default();
+        browser.filter(&songs);
         Self {
-            browser: Browser::default(),
+            browser,
             welcome: false,
             show_settings: false,
             _rt: rt,
@@ -199,7 +201,6 @@ impl MurcottApp {
 
     pub fn select_library(&mut self, view: View) {
         self.browser.view = view;
-        self.browser.query.clear();
         self.browser.filter(&self.songs);
     }
 
@@ -284,6 +285,27 @@ impl eframe::App for MurcottApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsing_a_user_shows_all_tracks_and_keeps_the_search() {
+        let mut browser = Browser {
+            query: "blue".into(),
+            ..Browser::default()
+        };
+        let peer = PeerId::random();
+        let tracks = ["Blue", "Green"].map(|title| music::Song {
+            title: title.into(),
+            ..Default::default()
+        });
+        browser.update(peer, Some(tracks.into()), &[]);
+        assert_eq!(browser.results, vec![(Some(peer), 0)]);
+        browser.view = View::Library(peer);
+        browser.filter(&[]);
+        assert_eq!(browser.results.len(), 2);
+        browser.view = View::All;
+        browser.filter(&[]);
+        assert_eq!(browser.results, vec![(Some(peer), 0)]);
+    }
 
     #[test]
     fn searches_cached_libraries_and_removes_stale_tracks() {

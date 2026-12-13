@@ -1,10 +1,11 @@
-use egui_extras::{Column, TableBuilder};
 use std::collections::HashSet;
 
 use eframe::egui;
+use egui_extras::{Column, TableBuilder};
+use libp2p::PeerId;
 
 use crate::{
-    network,
+    music, network,
     ui::app::{DownloadStatus, MurcottApp, View},
 };
 
@@ -65,21 +66,22 @@ fn render_status_cell(
 }
 
 fn search_bar(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    if let View::Library(peer) = app.browser.view {
+        ui.horizontal(|ui| {
+            if ui.button("Back to search").clicked() {
+                app.select_library(View::All);
+            }
+            ui.heading(format!("Shared by {}", super::left_panel::label(peer)));
+        });
+        return;
+    }
     let browser = &mut app.browser;
-    let heading = match browser.view {
-        View::Local => return,
-        View::All => "All libraries".to_owned(),
-        View::Library(peer) => super::left_panel::label(peer),
-    };
-    ui.heading(heading);
+    ui.heading("Network search");
     ui.horizontal(|ui| {
         if ui
             .add(egui::TextEdit::singleline(&mut browser.query).hint_text("Search all libraries"))
             .changed()
         {
-            if !browser.query.is_empty() {
-                browser.view = View::All;
-            }
             browser.filter(&app.songs);
         }
         if ui.button("Refresh").clicked() {
@@ -89,6 +91,7 @@ fn search_bar(app: &mut MurcottApp, ui: &mut egui::Ui) {
 }
 
 pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    let mut browse = None;
     let mut download_to_start = None;
     let mut play = None;
     egui::CentralPanel::default().show(ui, |ui| {
@@ -100,7 +103,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
         }
         let local: HashSet<_> = app.songs.iter().map(|track| track.hash.as_str()).collect();
         let headers = [
-            "Library", "Title", "Artist", "Album", "Length", "Size", "Status",
+            "User", "Title", "Artist", "Album", "Length", "Size", "Status",
         ];
         TableBuilder::new(ui)
             .striped(true)
@@ -137,7 +140,20 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                             track.size_bytes,
                         )
                     };
-                    for value in [&library, title, artist, album] {
+                    row.col(|ui| {
+                        if let Some(peer) = source {
+                            if ui
+                                .link(library)
+                                .on_hover_text("Browse shared tracks")
+                                .clicked()
+                            {
+                                browse = Some(peer);
+                            }
+                        } else {
+                            ui.label(library);
+                        }
+                    });
+                    for value in [title, artist, album] {
                         row.col(|ui| {
                             ui.label(value).on_hover_text(value);
                         });
@@ -165,12 +181,19 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 });
             });
     });
+    if let Some(peer) = browse {
+        app.select_library(View::Library(peer));
+    }
     if let Some(index) = play {
         app.play_song(index);
     }
-    if let Some((peer, song)) = download_to_start
-        && let Some(dest_dir) = app.songs_path.clone()
-    {
+    if let Some((peer, song)) = download_to_start {
+        start_download(app, peer, song);
+    }
+}
+
+fn start_download(app: &mut MurcottApp, peer: PeerId, song: music::Song) {
+    if let Some(dest_dir) = app.songs_path.clone() {
         app.downloads.insert(
             song.hash.clone(),
             DownloadStatus::InProgress {
