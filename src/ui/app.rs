@@ -1,4 +1,8 @@
-use std::{collections::HashMap, env, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    path::PathBuf,
+};
 
 use eframe::egui;
 use libp2p::{PeerId, identity::Keypair};
@@ -17,7 +21,7 @@ pub enum DownloadStatus {
 
 #[derive(Default)]
 pub struct Browser {
-    pub libraries: std::collections::BTreeSet<PeerId>,
+    pub libraries: BTreeSet<PeerId>,
     pub selected: Option<PeerId>,
     pub generation: u64,
     pub loading: bool,
@@ -27,25 +31,6 @@ pub struct Browser {
 impl Browser {
     fn accepts(&self, peer: PeerId, generation: u64) -> bool {
         self.selected == Some(peer) && self.generation == generation
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ignores_previous_library_and_previous_filter() {
-        let first = PeerId::random();
-        let second = PeerId::random();
-        let browser = Browser {
-            selected: Some(second),
-            generation: 3,
-            ..Browser::default()
-        };
-        assert!(!browser.accepts(first, 1));
-        assert!(!browser.accepts(second, 2));
-        assert!(browser.accepts(second, 3));
     }
 }
 
@@ -280,5 +265,24 @@ impl eframe::App for MurcottApp {
         } else {
             ui::central_panel::build(self, ui, &self.songs.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_previous_library_and_previous_filter() {
+        let first = PeerId::random();
+        let second = PeerId::random();
+        let browser = Browser {
+            selected: Some(second),
+            generation: 3,
+            ..Browser::default()
+        };
+        assert!(!browser.accepts(first, 1));
+        assert!(!browser.accepts(second, 2));
+        assert!(browser.accepts(second, 3));
     }
 }

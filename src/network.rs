@@ -28,12 +28,21 @@ use crate::{
 const PROTOCOL: StreamProtocol = StreamProtocol::new("/murcott/music/1.0.0");
 const CHUNK_SIZE: u64 = 256 * 1024;
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    ping: ping::Behaviour,
-    mdns: MdnsBehaviour,
-    request_response: cbor::Behaviour<music::Request, music::Response>,
+#[expect(
+    unreachable_code,
+    reason = "libp2p generates unreachable branches for the mDNS dummy handler"
+)]
+mod behaviour {
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) ping: ping::Behaviour,
+        pub(super) mdns: MdnsBehaviour,
+        pub(super) request_response: cbor::Behaviour<music::Request, music::Response>,
+    }
 }
+use behaviour::{Behaviour, BehaviourEvent};
 
 impl Behaviour {
     fn new(peer_id: PeerId) -> anyhow::Result<Self> {
@@ -485,7 +494,7 @@ fn handle_response(
                     generation,
                     peer,
                     songs: result.songs,
-                })
+                });
             }
             _ => state.emit(Event::SearchFailed {
                 generation,
@@ -659,6 +668,7 @@ pub async fn network(
 mod tests {
     use super::*;
     use std::time::Duration;
+    use tokio::time::timeout;
 
     #[tokio::test]
     #[ignore = "requires multicast and UDP on a local network"]
@@ -684,7 +694,7 @@ mod tests {
             nodes.push((peer, commands, events, task));
         }
         let (_, commands, mut events, _task) = nodes.pop().expect("reader");
-        tokio::time::timeout(Duration::from_secs(30), async {
+        timeout(Duration::from_secs(30), async {
             let mut pending = HashSet::from([nodes[0].0, nodes[1].0]);
             while !pending.is_empty() {
                 if let Event::LibraryAvailable(peer) = events.recv().await.expect("discovery") {
