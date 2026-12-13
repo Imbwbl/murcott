@@ -15,10 +15,44 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+#[derive(Default)]
+pub struct Browser {
+    pub libraries: std::collections::BTreeSet<PeerId>,
+    pub selected: Option<PeerId>,
+    pub generation: u64,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+impl Browser {
+    fn accepts(&self, peer: PeerId, generation: u64) -> bool {
+        self.selected == Some(peer) && self.generation == generation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_previous_library_and_previous_filter() {
+        let first = PeerId::random();
+        let second = PeerId::random();
+        let browser = Browser {
+            selected: Some(second),
+            generation: 3,
+            ..Browser::default()
+        };
+        assert!(!browser.accepts(first, 1));
+        assert!(!browser.accepts(second, 2));
+        assert!(browser.accepts(second, 3));
+    }
+}
+
 pub struct MurcottApp {
+    pub browser: Browser,
     pub welcome: bool,
     pub show_settings: bool,
-    pub show_downloads: bool,
     _rt: runtime::Runtime,
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
@@ -76,9 +110,9 @@ impl MurcottApp {
         });
 
         Self {
+            browser: Browser::default(),
             welcome: false,
             show_settings: false,
-            show_downloads: false,
             _rt: rt,
             net_tx,
             net_rx,
@@ -127,12 +161,58 @@ impl MurcottApp {
         self.play_song(prev);
     }
 
+    pub fn select_library(&mut self, peer: Option<PeerId>) {
+        self.browser.selected = peer;
+        self.downloads_query.clear();
+        self.search_library();
+    }
+
+    pub fn search_library(&mut self) {
+        self.search_results.clear();
+        self.browser.generation = self.browser.generation.wrapping_add(1);
+        self.browser.error = None;
+        self.browser.loading = false;
+        if let Some(peer) = self.browser.selected {
+            self.browser.loading = self
+                .net_tx
+                .send(network::Command::Search {
+                    peer,
+                    query: self.downloads_query.clone(),
+                    generation: self.browser.generation,
+                })
+                .is_ok();
+            if !self.browser.loading {
+                self.browser.error = Some("Network unavailable".into());
+            }
+        }
+    }
+
     fn handle_network_events(&mut self) {
         while let Ok(event) = self.net_rx.try_recv() {
             match event {
-                network::Event::SearchResults { peer, songs } => {
-                    for song in songs {
-                        self.search_results.push((peer, song));
+                network::Event::LibraryAvailable(peer) => {
+                    self.browser.libraries.insert(peer);
+                }
+                network::Event::LibraryRemoved(peer) => {
+                    self.browser.libraries.remove(&peer);
+                    if self.browser.selected == Some(peer) {
+                        self.select_library(None);
+                    }
+                }
+                network::Event::SearchFailed { generation, error } => {
+                    if generation == self.browser.generation {
+                        self.browser.loading = false;
+                        self.browser.error = Some(error);
+                    }
+                }
+                network::Event::SearchResults {
+                    generation,
+                    peer,
+                    songs,
+                } => {
+                    if self.browser.accepts(peer, generation) {
+                        self.browser.loading = false;
+                        self.search_results = songs.into_iter().map(|song| (peer, song)).collect();
                     }
                 }
                 network::Event::DownloadProgress {
@@ -192,10 +272,13 @@ impl eframe::App for MurcottApp {
             return;
         }
         ui::settings::build(self, ui);
-        ui::downloads::build(self, ui);
         ui::top_panel::build(self, ui);
         ui::bottom_pannel::build(self, ui, &self.songs.clone());
-        ui::left_panel::build(ui, &self.songs.clone());
-        ui::central_panel::build(self, ui, &self.songs.clone());
+        ui::left_panel::build(ui, self);
+        if self.browser.selected.is_some() {
+            ui::downloads::build(self, ui);
+        } else {
+            ui::central_panel::build(self, ui, &self.songs.clone());
+        }
     }
 }

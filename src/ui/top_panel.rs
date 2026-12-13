@@ -12,9 +12,18 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                         app.show_settings = true;
                         ui.close();
                     }
-                    if ui.button("Download musics").clicked() {
-                        app.show_downloads = true;
-                    }
+                    ui.menu_button("Download musics", |ui| {
+                        if app.browser.libraries.is_empty() {
+                            ui.label("No libraries found");
+                        }
+                        for &peer in &app.browser.libraries {
+                            if ui.button(super::left_panel::label(peer)).clicked() {
+                                app.select_library(Some(peer));
+                                ui.close();
+                                break;
+                            }
+                        }
+                    });
                     if ui.button("Exit").clicked() {
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);
                     }

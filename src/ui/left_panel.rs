@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use eframe::egui;
 
-use crate::song::Song;
+use crate::ui::app::MurcottApp;
 
 #[derive(Debug, Default)]
 struct Library {
@@ -19,9 +19,14 @@ struct Album {
     songs: Vec<String>,
 }
 
-pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
+pub fn label(peer: libp2p::PeerId) -> String {
+    let id = peer.to_string();
+    format!("Library {}", &id[id.len().saturating_sub(8)..])
+}
+
+pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
     let mut lib = Library::default();
-    for song in songs {
+    for song in &app.songs {
         lib.artists
             .entry(song.artist.clone())
             .or_default()
@@ -34,7 +39,36 @@ pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
     egui::Panel::left("left_pannel")
         .resizable(false)
         .show(ui, |ui| {
-            ui.heading("Library");
+            if ui
+                .selectable_label(app.browser.selected.is_none(), "My library")
+                .clicked()
+            {
+                app.select_library(None);
+            }
+            ui.heading("Network libraries");
+            if app.browser.libraries.is_empty() {
+                ui.label("No libraries found");
+            }
+            let mut selected = None;
+            egui::ScrollArea::vertical()
+                .id_salt("network")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    for &peer in &app.browser.libraries {
+                        if ui
+                            .selectable_label(app.browser.selected == Some(peer), label(peer))
+                            .on_hover_text(peer.to_string())
+                            .clicked()
+                        {
+                            selected = Some(peer);
+                        }
+                    }
+                });
+            if selected.is_some() {
+                app.select_library(selected);
+            }
+            ui.separator();
+            ui.heading("Local artists");
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (artist_name, artist) in &lib.artists {
                     ui.collapsing(artist_name, |ui| {

@@ -109,38 +109,37 @@ fn render_results(
     download_to_start
 }
 
-pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
+pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     let mut download_to_start = None;
 
-    egui::Window::new("Downloads")
-        .open(&mut app.show_downloads)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Downloads");
-                let input_response = ui.add(
-                    egui::TextEdit::singleline(&mut app.downloads_query)
-                        .font(egui::TextStyle::Heading),
-                );
-                let submitted = ui.button("Search").clicked()
-                    || (input_response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-                if submitted {
-                    app.search_results.clear();
-                    let _ = app
-                        .net_tx
-                        .send(network::Command::Search(app.downloads_query.clone()));
-                }
-            });
-
-            ui.separator();
-
-            if app.search_results.is_empty() {
-                ui.label("No results");
-            } else {
-                download_to_start =
-                    render_results(&app.search_results, &app.songs, &app.downloads, ui);
+    egui::CentralPanel::default().show(ui, |ui| {
+        if let Some(peer) = app.browser.selected {
+            ui.heading(super::left_panel::label(peer));
+        }
+        ui.horizontal(|ui| {
+            let input_response = ui.add(
+                egui::TextEdit::singleline(&mut app.downloads_query).font(egui::TextStyle::Heading),
+            );
+            let submitted = ui.button("Search").clicked()
+                || (input_response.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+            if submitted {
+                app.search_library();
             }
         });
+
+        ui.separator();
+
+        if app.browser.loading {
+            ui.spinner();
+        } else if let Some(error) = &app.browser.error {
+            ui.label(error);
+        } else if app.search_results.is_empty() {
+            ui.label("No results");
+        } else {
+            download_to_start = render_results(&app.search_results, &app.songs, &app.downloads, ui);
+        }
+    });
 
     if let Some((peer, song)) = download_to_start
         && let Some(dest_dir) = app.songs_path.clone()
