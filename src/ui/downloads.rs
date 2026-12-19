@@ -155,7 +155,7 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
         let _ = app.net_tx.send(network::Command::Download {
             peer,
             song: Box::new(song),
-            dest_dir,
+            dest_dir: app.download_path.clone().unwrap_or(dest_dir),
         });
     }
 }

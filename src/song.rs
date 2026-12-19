@@ -59,21 +59,21 @@ pub fn get_songs(path: &Path) -> Vec<Song> {
 }
 
 fn collect_songs(path: &Path, songs: &mut Vec<Song>) {
-    if path.is_dir() {
-        let Ok(entries) = fs::read_dir(path) else {
-            return;
-        };
-
-        for entry in entries.flatten() {
-            collect_songs(&entry.path(), songs);
-        }
+    let Ok(entries) = fs::read_dir(path) else {
         return;
-    }
-
-    if path.is_file()
-        && let Some(song) = parse_song(path)
-    {
-        songs.push(song);
+    };
+    for entry in entries.flatten() {
+        // Skip symlinks so a shared folder cannot lead outside the library.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            collect_songs(&entry.path(), songs);
+        } else if kind.is_file()
+            && let Some(song) = parse_song(&entry.path())
+        {
+            songs.push(song);
+        }
     }
 }
 
