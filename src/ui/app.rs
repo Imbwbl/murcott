@@ -2,9 +2,17 @@ use std::{collections::HashMap, env, path::PathBuf};
 
 use eframe::egui;
 use libp2p::{PeerId, identity::Keypair};
+use std::collections::HashSet;
 use tokio::{runtime, sync::mpsc};
 
 use crate::{audio, music, network, song, ui};
+
+#[derive(PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
 
 pub enum DownloadStatus {
     InProgress {
@@ -33,6 +41,10 @@ pub struct MurcottApp {
     pub volume: f32,
     pub audio: audio::AudioPlayer,
     pub current_song: Option<song::Song>,
+    pub playback_error: Option<String>,
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    pub played: HashSet<PathBuf>,
 }
 
 impl MurcottApp {
@@ -93,6 +105,10 @@ impl MurcottApp {
             volume: 0.5,
             audio,
             current_song: None,
+            playback_error: None,
+            repeat: Repeat::Off,
+            shuffle: false,
+            played: HashSet::new(),
         }
     }
 
@@ -114,21 +130,67 @@ impl MurcottApp {
     }
 
     pub fn play(&mut self, song: song::Song) {
-        if self.audio.play_file(&song.path).is_ok() {
-            self.audio.set_volume(self.volume);
-            self.current_song = Some(song);
+        if let Err(err) = self.audio.play_file(&song.path) {
+            self.playback_error = Some(format!("{}: {err}", song.title));
+            if self.audio.is_finished() {
+                self.current_song = None;
+                self.progress = 0.0;
+            }
+            return;
+        }
+        self.playback_error = None;
+        self.current_song = Some(song);
+        self.progress = 0.0;
+    }
+
+    pub fn next_song(&mut self, automatic: bool) {
+        if automatic
+            && self.repeat == Repeat::One
+            && let Some(current) = &self.current_song
+        {
+            self.play(current.clone());
+            return;
+        }
+        let wrap = !automatic || self.repeat == Repeat::All;
+        let next = if self.shuffle {
+            self.shuffled_index(wrap)
+        } else {
+            let index = self.current_index().map_or(0, |current| current + 1);
+            if index < self.tracks().len() {
+                Some(index)
+            } else {
+                wrap.then_some(0)
+            }
+        };
+        if let Some(song) = next.and_then(|index| self.tracks().get(index)) {
+            self.play(song.clone());
+        } else if automatic {
+            self.current_song = None;
             self.progress = 0.0;
         }
     }
 
-    pub fn next_song(&mut self) {
-        let tracks = self.tracks();
-        if !tracks.is_empty() {
-            let next = self
-                .current_index()
-                .map_or(0, |index| (index + 1) % tracks.len());
-            self.play(tracks[next].clone());
+    fn shuffled_index(&mut self, wrap: bool) -> Option<usize> {
+        if let Some(current) = &self.current_song {
+            self.played.insert(current.path.clone());
         }
+        let remaining: Vec<_> = (0..self.tracks().len())
+            .filter(|&index| !self.played.contains(&self.tracks()[index].path))
+            .collect();
+        if let Some(index) = fastrand::choice(remaining) {
+            return Some(index);
+        }
+        self.played.clear();
+        if !wrap {
+            return None;
+        }
+        let len = self.tracks().len();
+        if len > 1
+            && let Some(index) = self.current_index()
+        {
+            return Some((index + fastrand::usize(1..len)) % len);
+        }
+        fastrand::choice(0..len)
     }
 
     pub fn prev_song(&mut self) {
