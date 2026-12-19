@@ -151,18 +151,7 @@ impl MurcottApp {
                 network::Event::DownloadFinished { hash, path } => {
                     self.downloads.insert(hash, DownloadStatus::Finished);
                     if let Some(new_song) = song::parse_song(&path) {
-                        if let Some(existing) = self
-                            .songs
-                            .iter_mut()
-                            .find(|local| local.path == new_song.path)
-                        {
-                            *existing = new_song;
-                        } else {
-                            self.songs.push(new_song);
-                        }
-                        let _ = self
-                            .net_tx
-                            .send(network::Command::UpdateSongs(self.songs.clone()));
+                        self.add_song(new_song);
                     }
                 }
                 network::Event::DownloadFailed { hash, error } => {
@@ -170,6 +159,21 @@ impl MurcottApp {
                 }
             }
         }
+    }
+
+    pub fn add_song(&mut self, song: song::Song) {
+        if let Some(existing) = self.songs.iter_mut().find(|local| local.path == song.path) {
+            *existing = song;
+        } else {
+            self.songs.push(song);
+        }
+        self.library_changed();
+    }
+
+    pub fn library_changed(&self) {
+        let _ = self
+            .net_tx
+            .send(network::Command::UpdateSongs(self.songs.clone()));
     }
 }
 
