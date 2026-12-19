@@ -32,39 +32,7 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 });
 
                 columns[1].vertical_centered(|ui| {
-                    let button_size = egui::vec2(28.0, 24.0);
-                    let total_buttons_w = (5.0_f32 - 1.0_f32)
-                        .mul_add(ui.spacing().item_spacing.x, 5.0 * button_size.x);
-
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(total_buttons_w, button_size.y),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let _ = ui.add_sized(button_size, egui::Button::new("🔀"));
-                            if ui.add_sized(button_size, egui::Button::new("⏮")).clicked() {
-                                app.prev_song();
-                            }
-                            let play_icon = if app.audio.is_pause() || app.audio.is_finished() {
-                                "▶"
-                            } else {
-                                "⏸"
-                            };
-                            if ui
-                                .add_sized(button_size, egui::Button::new(play_icon))
-                                .clicked()
-                            {
-                                if app.audio.is_finished() {
-                                    app.play_song(app.current_song);
-                                } else {
-                                    app.audio.pause();
-                                }
-                            }
-                            if ui.add_sized(button_size, egui::Button::new("⏭")).clicked() {
-                                app.next_song();
-                            }
-                            let _ = ui.add_sized(button_size, egui::Button::new("🔁"));
-                        },
-                    );
+                    playback_buttons(app, ui);
 
                     ui.horizontal(|ui| {
                         #[expect(
@@ -193,4 +161,40 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 });
             });
         });
+}
+
+fn playback_buttons(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    let button_size = egui::vec2(28.0, 24.0);
+    let total_buttons_w =
+        (5.0_f32 - 1.0_f32).mul_add(ui.spacing().item_spacing.x, 5.0 * button_size.x);
+
+    ui.allocate_ui_with_layout(
+        egui::vec2(total_buttons_w, button_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let _ = ui.add_sized(button_size, egui::Button::new("🔀"));
+            if ui.add_sized(button_size, egui::Button::new("⏮")).clicked() {
+                app.prev_song();
+            }
+            let play_icon = if app.audio.is_pause() || app.audio.is_finished() {
+                "▶"
+            } else {
+                "⏸"
+            };
+            if ui
+                .add_sized(button_size, egui::Button::new(play_icon))
+                .clicked()
+            {
+                if app.audio.is_finished() {
+                    app.play_song(app.current_song);
+                } else {
+                    app.audio.pause();
+                }
+            }
+            if ui.add_sized(button_size, egui::Button::new("⏭")).clicked() {
+                app.next_song();
+            }
+            let _ = ui.add_sized(button_size, egui::Button::new("🔁"));
+        },
+    );
 }
