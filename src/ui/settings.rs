@@ -1,10 +1,11 @@
 use eframe::egui;
 
-use crate::{network, song, ui::app::MurcottApp};
+use crate::{song, ui::app::MurcottApp};
 
 pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
+    let mut open = app.show_settings;
     egui::Window::new("Settings")
-        .open(&mut app.show_settings)
+        .open(&mut open)
         .show(ui, |ui| {
             ui.heading("Settings");
             ui.horizontal(|ui| {
@@ -17,10 +18,7 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
                     if let Some(folder) = dialog.pick_folder() {
                         app.songs = song::get_songs(&folder);
                         app.songs_path = Some(folder);
-                        app.browser.filter(&app.songs);
-                        let _ = app
-                            .net_tx
-                            .send(network::Command::UpdateSongs(app.songs.clone()));
+                        app.library_changed();
                     }
                 }
 
@@ -31,4 +29,5 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
                 }
             });
         });
+    app.show_settings = open;
 }

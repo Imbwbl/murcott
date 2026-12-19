@@ -21,8 +21,8 @@ pub enum DownloadStatus {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum View {
-    Local,
     #[default]
+    Local,
     All,
     Library(PeerId),
 }
@@ -90,9 +90,9 @@ impl Browser {
 }
 
 pub struct MurcottApp {
-    pub browser: Browser,
     pub welcome: bool,
     pub show_settings: bool,
+    pub browser: Browser,
     _rt: runtime::Runtime,
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
@@ -147,12 +147,10 @@ impl MurcottApp {
             }
         });
 
-        let mut browser = Browser::default();
-        browser.filter(&songs);
         Self {
-            browser,
             welcome: false,
             show_settings: false,
+            browser: Browser::default(),
             _rt: rt,
             net_tx,
             net_rx,
@@ -229,19 +227,7 @@ impl MurcottApp {
                 network::Event::DownloadFinished { hash, path } => {
                     self.downloads.insert(hash, DownloadStatus::Finished);
                     if let Some(new_song) = song::parse_song(&path) {
-                        if let Some(existing) = self
-                            .songs
-                            .iter_mut()
-                            .find(|local| local.path == new_song.path)
-                        {
-                            *existing = new_song;
-                        } else {
-                            self.songs.push(new_song);
-                        }
-                        self.browser.filter(&self.songs);
-                        let _ = self
-                            .net_tx
-                            .send(network::Command::UpdateSongs(self.songs.clone()));
+                        self.add_song(new_song);
                     }
                 }
                 network::Event::DownloadFailed { hash, error } => {
@@ -249,6 +235,22 @@ impl MurcottApp {
                 }
             }
         }
+    }
+
+    pub fn add_song(&mut self, song: song::Song) {
+        if let Some(existing) = self.songs.iter_mut().find(|local| local.path == song.path) {
+            *existing = song;
+        } else {
+            self.songs.push(song);
+        }
+        self.library_changed();
+    }
+
+    pub fn library_changed(&mut self) {
+        self.browser.filter(&self.songs);
+        let _ = self
+            .net_tx
+            .send(network::Command::UpdateSongs(self.songs.clone()));
     }
 }
 
@@ -272,10 +274,10 @@ impl eframe::App for MurcottApp {
         }
         ui::settings::build(self, ui);
         ui::top_panel::build(self, ui);
-        ui::bottom_pannel::build(self, ui, &self.songs.clone());
+        ui::bottom_pannel::build(self, ui);
         ui::left_panel::build(ui, self);
         if self.browser.view == View::Local {
-            ui::central_panel::build(self, ui, &self.songs.clone());
+            ui::central_panel::build(self, ui);
         } else {
             ui::downloads::build(self, ui);
         }
@@ -289,6 +291,7 @@ mod tests {
     #[test]
     fn browsing_a_user_shows_all_tracks_and_keeps_the_search() {
         let mut browser = Browser {
+            view: View::All,
             query: "blue".into(),
             ..Browser::default()
         };

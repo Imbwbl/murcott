@@ -108,7 +108,11 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
         TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
-            .columns(Column::initial(110.0).clip(true), headers.len())
+            .column(Column::initial(88.0).clip(true))
+            .columns(Column::remainder().clip(true), 3)
+            .column(Column::initial(60.0).clip(true))
+            .column(Column::initial(76.0).clip(true))
+            .column(Column::initial(96.0).clip(true))
             .header(22.0, |mut row| {
                 for name in headers {
                     row.col(|ui| {
@@ -119,41 +123,29 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
             .body(|body| {
                 body.rows(24.0, browser.results.len(), |mut row| {
                     let (source, index) = browser.results[row.index()];
-                    let (library, title, artist, album, length, size) = if let Some(peer) = source {
-                        let track = &browser.libraries[&peer][index].song;
-                        (
-                            super::left_panel::label(peer),
-                            &track.title,
-                            &track.artist,
-                            &track.album,
-                            track.length_secs,
-                            track.size_bytes,
-                        )
-                    } else {
-                        let track = &app.songs[index];
-                        (
-                            "My library".to_owned(),
-                            &track.title,
-                            &track.artist,
-                            &track.album,
-                            track.length_secs,
-                            track.size_bytes,
-                        )
-                    };
                     row.col(|ui| {
                         if let Some(peer) = source {
                             if ui
-                                .link(library)
+                                .link(super::left_panel::label(peer))
                                 .on_hover_text("Browse shared tracks")
                                 .clicked()
                             {
                                 browse = Some(peer);
                             }
                         } else {
-                            ui.label(library);
+                            ui.label("My library");
                         }
                     });
-                    for value in [title, artist, album] {
+                    let (tags, length, size) = if let Some(peer) = source {
+                        let track = &browser.libraries[&peer][index].song;
+                        let tags = [&track.title, &track.artist, &track.album];
+                        (tags, track.length_secs, track.size_bytes)
+                    } else {
+                        let track = &app.songs[index];
+                        let tags = [&track.title, &track.artist, &track.album];
+                        (tags, track.length_secs, track.size_bytes)
+                    };
+                    for value in tags {
                         row.col(|ui| {
                             ui.label(value).on_hover_text(value);
                         });

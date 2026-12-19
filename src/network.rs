@@ -695,13 +695,9 @@ mod tests {
             let track = FileSong {
                 title: title.into(),
                 hash: title.into(),
-                artist: String::new(),
-                album: String::new(),
                 track: 1,
                 length_secs: 1,
-                size_bytes: 0,
-                filename: String::new(),
-                path: PathBuf::new(),
+                ..FileSong::default()
             };
             let task = tokio::spawn(network(vec![track], key, rx, tx, egui::Context::default()));
             nodes.push((peer, commands, events, task));

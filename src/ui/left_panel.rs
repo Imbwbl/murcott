@@ -19,11 +19,6 @@ struct Album {
     songs: Vec<String>,
 }
 
-pub fn label(peer: libp2p::PeerId) -> String {
-    let id = peer.to_string();
-    id[id.len().saturating_sub(8)..].to_owned()
-}
-
 pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
     let mut lib = Library::default();
     for song in &app.songs {
@@ -82,6 +77,9 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
             {
                 app.select_library(View::Local);
             }
+            if app.browser.view != View::Local {
+                return;
+            }
             ui.heading("Local artists");
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (artist_name, artist) in &lib.artists {
@@ -97,4 +95,9 @@ pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
                 }
             });
         });
+}
+
+pub fn label(peer: libp2p::PeerId) -> String {
+    let id = peer.to_string();
+    id[id.len().saturating_sub(8)..].to_owned()
 }
