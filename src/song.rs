@@ -8,7 +8,7 @@ use lofty::tag::Accessor as _;
 
 use crate::music;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Song {
     pub hash: String,
     pub track: u32,

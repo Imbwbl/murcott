@@ -1,11 +1,12 @@
 use eframe::egui;
 use egui_extras::Column;
 
-use crate::{song::Song, ui::app::MurcottApp};
+use crate::ui::app::MurcottApp;
 
 const HEADERS: [&str; 6] = ["Track", "Title", "Artist", "Album", "Length", "Filename"];
 
-pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
+pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    let songs = &app.songs;
     let mut clicked_song = None;
     egui::CentralPanel::default().show(ui, |ui| {
         egui::ScrollArea::horizontal()
