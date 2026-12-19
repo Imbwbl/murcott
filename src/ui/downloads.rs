@@ -34,6 +34,50 @@ fn download_fraction(received_bytes: u64, total_bytes: u64) -> f32 {
     fraction.clamp(0.0, 1.0)
 }
 
+pub fn transfers(app: &mut MurcottApp, ui: &egui::Ui) {
+    if app
+        .downloads
+        .values()
+        .all(|status| matches!(status, DownloadStatus::Finished))
+    {
+        return;
+    }
+    let mut dismiss = None;
+    egui::Window::new("Transfers")
+        .default_width(260.0)
+        .default_pos(egui::pos2(16.0, 240.0))
+        .show(ui, |ui| {
+            for (hash, status) in &app.downloads {
+                match status {
+                    DownloadStatus::InProgress {
+                        title,
+                        received_bytes,
+                        total_bytes,
+                    } => {
+                        ui.label(title);
+                        ui.add(
+                            egui::ProgressBar::new(download_fraction(
+                                *received_bytes,
+                                *total_bytes,
+                            ))
+                            .show_percentage(),
+                        );
+                    }
+                    DownloadStatus::Failed(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        if ui.button("Dismiss").clicked() {
+                            dismiss = Some(hash.clone());
+                        }
+                    }
+                    DownloadStatus::Finished => {}
+                }
+            }
+        });
+    if let Some(hash) = dismiss {
+        app.downloads.remove(&hash);
+    }
+}
+
 fn render_status_cell(
     ui: &mut egui::Ui,
     status: Option<&DownloadStatus>,
@@ -43,6 +87,7 @@ fn render_status_cell(
         Some(DownloadStatus::InProgress {
             received_bytes,
             total_bytes,
+            ..
         }) => {
             ui.add(
                 egui::ProgressBar::new(download_fraction(*received_bytes, *total_bytes))
@@ -51,16 +96,16 @@ fn render_status_cell(
             );
             false
         }
-        Some(DownloadStatus::Finished) => {
+        Some(DownloadStatus::Finished) if already_local => {
             ui.label("Downloaded");
             false
         }
-        Some(DownloadStatus::Failed(err)) => ui.button("Retry").on_hover_text(err).clicked(),
-        None if already_local => {
+        _ if already_local => {
             ui.label("In library");
             false
         }
-        None => ui.button("Download").clicked(),
+        Some(DownloadStatus::Failed(err)) => ui.button("Retry").on_hover_text(err).clicked(),
+        _ => ui.button("Download").clicked(),
     }
 }
 
@@ -148,14 +193,20 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
         app.downloads.insert(
             song.hash.clone(),
             DownloadStatus::InProgress {
+                title: song.title.clone(),
                 received_bytes: 0,
                 total_bytes: song.size_bytes,
             },
         );
-        let _ = app.net_tx.send(network::Command::Download {
+        let hash = song.hash.clone();
+        let sent = app.net_tx.send(network::Command::Download {
             peer,
             song: Box::new(song),
             dest_dir,
         });
+        if sent.is_err() {
+            app.downloads
+                .insert(hash, DownloadStatus::Failed("Network unavailable".into()));
+        }
     }
 }
