@@ -4,49 +4,62 @@ use eframe::egui;
 
 use crate::ui::app::MurcottApp;
 
-#[derive(Debug, Default)]
-struct Library {
-    artists: BTreeMap<String, Artist>,
+fn library_tree(ui: &mut egui::Ui, app: &mut MurcottApp) {
+    let mut artists: BTreeMap<&str, BTreeMap<&str, Vec<usize>>> = BTreeMap::new();
+    for (index, song) in app.songs.iter().enumerate() {
+        let album = if song.artist.is_empty() {
+            ""
+        } else {
+            &song.album
+        };
+        artists
+            .entry(&song.artist)
+            .or_default()
+            .entry(album)
+            .or_default()
+            .push(index);
+    }
+
+    let mut play = None;
+    for (artist, albums) in artists {
+        group(ui, artist, |ui| {
+            for (album, tracks) in albums {
+                group(ui, album, |ui| {
+                    for index in tracks {
+                        let song = &app.songs[index];
+                        let label = egui::Label::new(&song.title)
+                            .truncate()
+                            .sense(egui::Sense::click());
+                        let response = ui.add(label).on_hover_text(&song.title);
+                        if response.double_clicked() {
+                            play = Some(index);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    if let Some(index) = play {
+        app.play_song(index);
+    }
 }
 
-#[derive(Debug, Default)]
-struct Artist {
-    albums: BTreeMap<String, Album>,
-}
-
-#[derive(Debug, Default)]
-struct Album {
-    songs: Vec<String>,
+fn group(ui: &mut egui::Ui, name: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    if name.is_empty() {
+        contents(ui);
+    } else {
+        ui.collapsing(name, contents);
+    }
 }
 
 pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
-    let mut lib = Library::default();
-    for song in &app.songs {
-        lib.artists
-            .entry(song.artist.clone())
-            .or_default()
-            .albums
-            .entry(song.album.clone())
-            .or_default()
-            .songs
-            .push(song.title.clone());
-    }
     egui::Panel::left("left_pannel")
-        .resizable(false)
+        .default_size(210.0)
+        .resizable(true)
         .show(ui, |ui| {
             ui.heading("Library");
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for (artist_name, artist) in &lib.artists {
-                    ui.collapsing(artist_name, |ui| {
-                        for (album_name, album) in &artist.albums {
-                            ui.collapsing(album_name, |ui| {
-                                for title in &album.songs {
-                                    ui.label(title);
-                                }
-                            });
-                        }
-                    });
-                }
+                library_tree(ui, app);
             });
         });
 }
