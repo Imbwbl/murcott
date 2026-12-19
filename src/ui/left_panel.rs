@@ -21,6 +21,7 @@ fn library_tree(ui: &mut egui::Ui, app: &mut MurcottApp) {
     }
 
     let mut play = None;
+    let mut add = None;
     for (artist, albums) in artists {
         group(ui, artist, |ui| {
             for (album, tracks) in albums {
@@ -29,8 +30,17 @@ fn library_tree(ui: &mut egui::Ui, app: &mut MurcottApp) {
                         let song = &app.songs[index];
                         let label = egui::Label::new(&song.title)
                             .truncate()
-                            .sense(egui::Sense::click());
+                            .sense(egui::Sense::click_and_drag());
                         let response = ui.add(label).on_hover_text(&song.title);
+                        if response.drag_started() {
+                            response.dnd_set_drag_payload(song.clone());
+                        }
+                        response.context_menu(|ui| {
+                            if ui.button("Add to playlist").clicked() {
+                                add = Some(song.clone());
+                                ui.close();
+                            }
+                        });
                         if response.double_clicked() {
                             play = Some(index);
                         }
@@ -38,6 +48,9 @@ fn library_tree(ui: &mut egui::Ui, app: &mut MurcottApp) {
                 });
             }
         });
+    }
+    if let Some(song) = add {
+        app.add_to_playlist(song);
     }
     if let Some(index) = play {
         app.play_song(index);

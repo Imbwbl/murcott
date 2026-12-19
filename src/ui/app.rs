@@ -26,6 +26,8 @@ pub struct MurcottApp {
     pub search_results: Vec<(PeerId, music::Song)>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
+    pub playlist: Vec<song::Song>,
+    pub show_playlist: bool,
     pub songs_path: Option<PathBuf>,
     pub keypair: Keypair,
     pub progress: f32,
@@ -86,6 +88,8 @@ impl MurcottApp {
             search_results: Vec::new(),
             downloads: HashMap::new(),
             songs,
+            playlist: Vec::new(),
+            show_playlist: false,
             songs_path,
             keypair,
             progress: 0.0,
@@ -97,7 +101,18 @@ impl MurcottApp {
     }
 
     pub fn tracks(&self) -> &[song::Song] {
-        &self.songs
+        if self.playlist.is_empty() {
+            &self.songs
+        } else {
+            &self.playlist
+        }
+    }
+
+    pub fn add_to_playlist(&mut self, song: song::Song) {
+        if !self.playlist.iter().any(|entry| entry.path == song.path) {
+            self.playlist.push(song);
+        }
+        self.show_playlist = true;
     }
 
     pub fn current_index(&self) -> Option<usize> {
