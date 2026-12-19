@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{borrow, fs};
@@ -52,8 +53,19 @@ pub fn search_songs(songs: &[Song], query: &str) -> Vec<Song> {
         .collect()
 }
 
-pub fn get_songs(path: &Path) -> Vec<Song> {
+pub fn get_songs(path: &Path, imports: &HashMap<PathBuf, String>) -> Vec<Song> {
     let mut songs = Vec::new();
+    // Only re-share the files we downloaded, never the whole download folder.
+    for (file, hash) in imports {
+        if !file.starts_with(path)
+            && file.is_file()
+            && !file.is_symlink()
+            && let Some(song) = parse_song(file)
+            && song.hash == *hash
+        {
+            songs.push(song);
+        }
+    }
     collect_songs(path, &mut songs);
     songs
 }

@@ -27,6 +27,7 @@ pub struct MurcottApp {
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
     pub download_path: Option<PathBuf>,
+    pub imports: HashMap<PathBuf, String>,
     pub folder_error: Option<String>,
     pub keypair: Keypair,
     pub progress: f32,
@@ -51,9 +52,13 @@ impl MurcottApp {
             .storage
             .and_then(|storage| eframe::get_value(storage, "murcott.download_path"))
             .unwrap_or_default();
+        let imports = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, "murcott.imports"))
+            .unwrap_or_default();
         let songs = songs_path
             .as_ref()
-            .map_or_else(Vec::new, |path| song::get_songs(path.as_path()));
+            .map_or_else(Vec::new, |path| song::get_songs(path, &imports));
 
         let keypair = cc
             .storage
@@ -90,6 +95,7 @@ impl MurcottApp {
             songs,
             songs_path,
             download_path,
+            imports,
             folder_error,
             keypair,
             progress: 0.0,
@@ -153,9 +159,23 @@ impl MurcottApp {
                     );
                 }
                 network::Event::DownloadFinished { hash, path } => {
-                    self.downloads.insert(hash, DownloadStatus::Finished);
-                    if let Some(new_song) = song::parse_song(&path) {
+                    if let Some(new_song) = song::parse_song(&path)
+                        && new_song.hash == hash
+                    {
+                        if self
+                            .songs_path
+                            .as_ref()
+                            .is_some_and(|root| !path.starts_with(root))
+                        {
+                            self.imports.insert(path, hash.clone());
+                        }
                         self.add_song(new_song);
+                        self.downloads.insert(hash, DownloadStatus::Finished);
+                    } else {
+                        self.downloads.insert(
+                            hash,
+                            DownloadStatus::Failed("Cannot open downloaded song".into()),
+                        );
                     }
                 }
                 network::Event::DownloadFailed { hash, error } => {
@@ -187,6 +207,7 @@ impl eframe::App for MurcottApp {
             eframe::set_value(storage, "murcott.songs_path", path);
         }
         eframe::set_value(storage, "murcott.download_path", &self.download_path);
+        eframe::set_value(storage, "murcott.imports", &self.imports);
         if let Ok(bytes) = self.keypair.to_protobuf_encoding() {
             eframe::set_value(storage, "murcott.keypair", &bytes);
         }

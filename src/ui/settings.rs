@@ -16,7 +16,7 @@ pub fn folder_error(path: &Path) -> Option<String> {
 
 fn choose_folder(current: Option<&Path>, error: &mut Option<String>) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new();
-    if let Some(path) = current {
+    if let Some(path) = current.filter(|path| path.is_dir()) {
         dialog = dialog.set_directory(path);
     }
     let folder = dialog.pick_folder()?;
@@ -26,7 +26,7 @@ fn choose_folder(current: Option<&Path>, error: &mut Option<String>) -> Option<P
 
 pub fn choose_music_folder(app: &mut MurcottApp) {
     if let Some(folder) = choose_folder(app.songs_path.as_deref(), &mut app.folder_error) {
-        app.songs = song::get_songs(&folder);
+        app.songs = song::get_songs(&folder, &app.imports);
         app.songs_path = Some(folder);
         app.library_changed();
     }
@@ -47,19 +47,21 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
 
             ui.separator();
             ui.strong("Download folder");
-            let destination = app.download_path.as_ref().or(app.songs_path.as_ref());
+            let destination = app.download_path.as_deref().or(app.songs_path.as_deref());
             if let Some(path) = destination {
                 ui.label(path.display().to_string());
             }
             if ui.button("Change download folder...").clicked()
-                && let Some(folder) =
-                    choose_folder(destination.map(PathBuf::as_path), &mut app.folder_error)
+                && let Some(folder) = choose_folder(destination, &mut app.folder_error)
             {
                 app.download_path = Some(folder);
             }
-            if app.download_path.is_some() && ui.button("Use music folder").clicked() {
-                app.download_path = None;
-                app.folder_error = None;
+            if app.download_path.is_some() {
+                ui.label("Downloaded tracks are also shared in your library.");
+                if ui.button("Use music folder").clicked() {
+                    app.download_path = None;
+                    app.folder_error = None;
+                }
             }
             if let Some(error) = &app.folder_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
