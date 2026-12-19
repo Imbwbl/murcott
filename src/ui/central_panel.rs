@@ -35,8 +35,12 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                     .body(|body| {
                         body.rows(20.0, songs.len(), |mut row| {
                             let row_index = row.index();
-                            row.set_selected(app.current_song == row_index);
                             let song = &songs[row_index];
+                            row.set_selected(
+                                app.current_song
+                                    .as_ref()
+                                    .is_some_and(|playing| playing.path == song.path),
+                            );
 
                             row.col(|ui| {
                                 ui.with_layout(

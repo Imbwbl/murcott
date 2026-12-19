@@ -32,7 +32,7 @@ pub struct MurcottApp {
     pub prev_volume: f32,
     pub volume: f32,
     pub audio: audio::AudioPlayer,
-    pub current_song: usize,
+    pub current_song: Option<song::Song>,
 }
 
 impl MurcottApp {
@@ -92,39 +92,55 @@ impl MurcottApp {
             prev_volume: 0.0,
             volume: 0.5,
             audio,
-            current_song: 0,
+            current_song: None,
         }
     }
 
+    pub fn tracks(&self) -> &[song::Song] {
+        &self.songs
+    }
+
+    pub fn current_index(&self) -> Option<usize> {
+        let current = self.current_song.as_ref()?;
+        self.tracks()
+            .iter()
+            .position(|song| song.path == current.path)
+    }
+
     pub fn play_song(&mut self, index: usize) {
-        let Some(song) = self.songs.get(index) else {
-            return;
-        };
+        if let Some(song) = self.songs.get(index) {
+            self.play(song.clone());
+        }
+    }
+
+    pub fn play(&mut self, song: song::Song) {
         if self.audio.play_file(&song.path).is_ok() {
             self.audio.set_volume(self.volume);
-            self.current_song = index;
+            self.current_song = Some(song);
             self.progress = 0.0;
         }
     }
 
     pub fn next_song(&mut self) {
-        if self.songs_path.is_none() || self.songs.is_empty() {
-            return;
+        let tracks = self.tracks();
+        if !tracks.is_empty() {
+            let next = self
+                .current_index()
+                .map_or(0, |index| (index + 1) % tracks.len());
+            self.play(tracks[next].clone());
         }
-        let next = (self.current_song + 1) % self.songs.len();
-        self.play_song(next);
     }
 
     pub fn prev_song(&mut self) {
-        if self.songs_path.is_none() || self.songs.is_empty() {
-            return;
+        let tracks = self.tracks();
+        if !tracks.is_empty() {
+            let prev = self
+                .current_index()
+                .unwrap_or(0)
+                .checked_sub(1)
+                .unwrap_or(tracks.len() - 1);
+            self.play(tracks[prev].clone());
         }
-        let prev = if self.current_song == 0 || self.current_song >= self.songs.len() {
-            self.songs.len() - 1
-        } else {
-            self.current_song - 1
-        };
-        self.play_song(prev);
     }
 
     fn handle_network_events(&mut self) {

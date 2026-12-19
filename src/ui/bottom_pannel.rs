@@ -15,17 +15,14 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
             .request_repaint_after(StdDuration::from_millis(200));
     }
 
-    let total_secs = app
-        .songs
-        .get(app.current_song)
-        .map_or(0, |song| song.length_secs);
+    let total_secs = app.current_song.as_ref().map_or(0, |song| song.length_secs);
 
     egui::Panel::bottom("bottom_pannel")
         .resizable(true)
         .show(ui, |ui| {
             ui.columns(3, |columns| {
                 columns[0].vertical(|ui| {
-                    if let Some(song) = app.songs.get(app.current_song) {
+                    if let Some(song) = &app.current_song {
                         ui.strong(&song.title);
                         ui.label(&song.artist);
                     }
@@ -186,7 +183,9 @@ fn playback_buttons(app: &mut MurcottApp, ui: &mut egui::Ui) {
                 .clicked()
             {
                 if app.audio.is_finished() {
-                    app.play_song(app.current_song);
+                    if let Some(song) = app.tracks().first() {
+                        app.play(song.clone());
+                    }
                 } else {
                     app.audio.pause();
                 }
