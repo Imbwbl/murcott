@@ -3,27 +3,29 @@ use std::time::Duration as StdDuration;
 use chrono::Duration;
 use eframe::egui;
 
-use crate::{song::Song, ui::app::MurcottApp};
+use crate::ui::app::MurcottApp;
 
 fn format_duration(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
+pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     if !app.audio.is_pause() && !app.audio.is_finished() {
         ui.ctx()
             .request_repaint_after(StdDuration::from_millis(200));
     }
 
-    let current = songs.get(app.current_song);
-    let total_secs = current.map_or(0, |song| song.length_secs);
+    let total_secs = app
+        .songs
+        .get(app.current_song)
+        .map_or(0, |song| song.length_secs);
 
     egui::Panel::bottom("bottom_pannel")
         .resizable(true)
         .show(ui, |ui| {
             ui.columns(3, |columns| {
                 columns[0].vertical(|ui| {
-                    if let Some(song) = current {
+                    if let Some(song) = app.songs.get(app.current_song) {
                         ui.strong(&song.title);
                         ui.label(&song.artist);
                     }
