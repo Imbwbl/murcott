@@ -151,18 +151,7 @@ impl MurcottApp {
                 network::Event::DownloadFinished { hash, path } => {
                     self.downloads.insert(hash, DownloadStatus::Finished);
                     if let Some(new_song) = song::parse_song(&path) {
-                        if let Some(existing) = self
-                            .songs
-                            .iter_mut()
-                            .find(|local| local.path == new_song.path)
-                        {
-                            *existing = new_song;
-                        } else {
-                            self.songs.push(new_song);
-                        }
-                        let _ = self
-                            .net_tx
-                            .send(network::Command::UpdateSongs(self.songs.clone()));
+                        self.add_song(new_song);
                     }
                 }
                 network::Event::DownloadFailed { hash, error } => {
@@ -170,6 +159,22 @@ impl MurcottApp {
                 }
             }
         }
+    }
+
+    pub fn add_song(&mut self, song: song::Song) {
+        if let Some(existing) = self.songs.iter_mut().find(|local| local.path == song.path) {
+            *existing = song;
+        } else {
+            self.songs.push(song);
+        }
+        song::sort_songs(&mut self.songs);
+        self.library_changed();
+    }
+
+    pub fn library_changed(&self) {
+        let _ = self
+            .net_tx
+            .send(network::Command::UpdateSongs(self.songs.clone()));
     }
 }
 
@@ -194,8 +199,8 @@ impl eframe::App for MurcottApp {
         ui::settings::build(self, ui);
         ui::downloads::build(self, ui);
         ui::top_panel::build(self, ui);
-        ui::bottom_pannel::build(self, ui, &self.songs.clone());
-        ui::left_panel::build(ui, &self.songs.clone());
-        ui::central_panel::build(self, ui, &self.songs.clone());
+        ui::bottom_pannel::build(self, ui);
+        ui::left_panel::build(ui, self);
+        ui::central_panel::build(self, ui);
     }
 }

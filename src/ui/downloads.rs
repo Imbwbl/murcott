@@ -8,7 +8,7 @@ use crate::{
     ui::app::{DownloadStatus, MurcottApp},
 };
 
-fn format_size(bytes: u64) -> String {
+pub(super) fn format_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
 

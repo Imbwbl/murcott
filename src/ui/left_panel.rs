@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use eframe::egui;
 
-use crate::song::Song;
+use crate::ui::app::MurcottApp;
 
 #[derive(Debug, Default)]
 struct Library {
@@ -19,9 +19,9 @@ struct Album {
     songs: Vec<String>,
 }
 
-pub fn build(ui: &mut egui::Ui, songs: &[Song]) {
+pub fn build(ui: &mut egui::Ui, app: &mut MurcottApp) {
     let mut lib = Library::default();
-    for song in songs {
+    for song in &app.songs {
         lib.artists
             .entry(song.artist.clone())
             .or_default()
