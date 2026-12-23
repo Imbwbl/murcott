@@ -7,17 +7,21 @@ use std::{
 };
 
 use async_trait::async_trait;
+use chrono::Local;
 use eframe::egui;
 use libp2p::{
-    PeerId, StreamProtocol, Swarm, SwarmBuilder,
+    Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
+    core::ConnectedPoint,
     futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, StreamExt as _},
-    identity::Keypair,
+    identify,
+    identity::{Keypair, PublicKey},
     mdns::{self, tokio::Behaviour as MdnsBehaviour},
+    multiaddr::Protocol,
     ping,
     request_response::{
         self, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
     },
-    swarm::{NetworkBehaviour, SwarmEvent},
+    swarm::{ConnectionError, NetworkBehaviour, SwarmEvent},
 };
 use prost::Message as _;
 use tokio::sync::mpsc;
@@ -36,13 +40,9 @@ const RESPONSE_SIZE_MAXIMUM: u64 = 10 * 1024 * 1024;
 #[derive(Default, Clone)]
 struct ProtobufCodec;
 
-async fn read_protobuf_message<Stream, Msg>(
-    stream: &mut Stream,
-    max_size: u64,
-) -> io::Result<Msg>
+async fn read_raw_message<Stream>(stream: &mut Stream, max_size: u64) -> io::Result<Vec<u8>>
 where
     Stream: AsyncRead + Unpin + Send,
-    Msg: prost::Message + Default,
 {
     let mut buf = Vec::new();
     stream
@@ -57,7 +57,31 @@ where
         ));
     }
 
-    Msg::decode(buf.as_slice()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    Ok(buf)
+}
+
+fn format_wire_preview(buf: &[u8]) -> String {
+    if buf.is_empty() {
+        return "0 octet (stream fermé sans données)".to_string();
+    }
+    let slice = &buf[..buf.len().min(64)];
+    let hex = slice
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ascii: String = slice
+        .iter()
+        .map(|byte| {
+            if byte.is_ascii_graphic() || *byte == b' ' {
+                char::from(*byte)
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    let suffix = if buf.len() > slice.len() { " ..." } else { "" };
+    format!("{} octet(s) | hex: {hex}{suffix} | ascii: \"{ascii}{suffix}\"", buf.len())
 }
 
 #[async_trait]
@@ -74,7 +98,18 @@ impl request_response::Codec for ProtobufCodec {
     where
         Stream: AsyncRead + Unpin + Send,
     {
-        read_protobuf_message(stream, REQUEST_SIZE_MAXIMUM).await
+        let buf = read_raw_message(stream, REQUEST_SIZE_MAXIMUM).await?;
+        let req = music::Request::decode(buf.as_slice()).map_err(|err| {
+            log_warn(
+                "WIRE",
+                &format!("Requête invalide ({err}) — {}", format_wire_preview(&buf)),
+            );
+            io::Error::new(io::ErrorKind::InvalidData, err)
+        })?;
+        if req.body.is_none() {
+            log_warn("WIRE", &format!("Requête sans body — {}", format_wire_preview(&buf)));
+        }
+        Ok(req)
     }
 
     async fn read_response<Stream>(
@@ -85,7 +120,18 @@ impl request_response::Codec for ProtobufCodec {
     where
         Stream: AsyncRead + Unpin + Send,
     {
-        read_protobuf_message(stream, RESPONSE_SIZE_MAXIMUM).await
+        let buf = read_raw_message(stream, RESPONSE_SIZE_MAXIMUM).await?;
+        let res = music::Response::decode(buf.as_slice()).map_err(|err| {
+            log_warn(
+                "WIRE",
+                &format!("Réponse invalide ({err}) — {}", format_wire_preview(&buf)),
+            );
+            io::Error::new(io::ErrorKind::InvalidData, err)
+        })?;
+        if res.body.is_none() {
+            log_warn("WIRE", &format!("Réponse sans body — {}", format_wire_preview(&buf)));
+        }
+        Ok(res)
     }
 
     async fn write_request<Stream>(
@@ -120,14 +166,19 @@ impl request_response::Codec for ProtobufCodec {
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     ping: ping::Behaviour,
+    identify: identify::Behaviour,
     mdns: MdnsBehaviour,
     request_response: request_response::Behaviour<ProtobufCodec>,
 }
 
 impl Behaviour {
-    fn new(peer_id: PeerId) -> anyhow::Result<Self> {
+    fn new(local_public_key: PublicKey) -> anyhow::Result<Self> {
+        let peer_id = local_public_key.to_peer_id();
+        let identify_config = identify::Config::new(PROTOCOL.as_ref().to_string(), local_public_key)
+            .with_agent_version(format!("murcott/{PEER_NAME}"));
         Ok(Self {
             ping: ping::Behaviour::default(),
+            identify: identify::Behaviour::new(identify_config),
             mdns: MdnsBehaviour::new(mdns::Config::default(), peer_id)?,
             request_response: request_response::Behaviour::new(
                 [(PROTOCOL, ProtocolSupport::Full)],
@@ -272,6 +323,7 @@ struct NetworkState {
     songs: Vec<FileSong>,
     mdns_peers: HashSet<PeerId>,
     connected_peers: HashSet<PeerId>,
+    peer_names: HashMap<PeerId, String>,
     downloads: HashMap<OutboundRequestId, ActiveDownload>,
     event_tx: mpsc::UnboundedSender<Event>,
     egui_ctx: egui::Context,
@@ -285,6 +337,14 @@ impl NetworkState {
             .collect()
     }
 
+    fn peer_label(&self, peer: &PeerId) -> String {
+        let short = short_peer(peer);
+        self.peer_names
+            .get(peer)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| short.clone(), |name| format!("{name} ({short})"))
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.event_tx.send(event);
         self.egui_ctx.request_repaint();
@@ -294,6 +354,93 @@ impl NetworkState {
         self.downloads
             .values()
             .any(|download| download.song.hash == hash)
+    }
+}
+
+const ANSI_RESET: &str = "\x1b[0m";
+const ANSI_DIM: &str = "\x1b[90m";
+const ANSI_CYAN: &str = "\x1b[36m";
+const ANSI_GREEN: &str = "\x1b[32m";
+const ANSI_YELLOW: &str = "\x1b[33m";
+const ANSI_RED: &str = "\x1b[31m";
+const ANSI_MAGENTA: &str = "\x1b[35m";
+
+fn log_info(tag: &str, color: &str, message: &str) {
+    let time = Local::now().format("%H:%M:%S");
+    println!("{ANSI_DIM}{time}{ANSI_RESET} {color}[{tag:<4}]{ANSI_RESET} {message}");
+}
+
+fn log_warn(tag: &str, message: &str) {
+    let time = Local::now().format("%H:%M:%S");
+    eprintln!("{ANSI_DIM}{time}{ANSI_RESET} {ANSI_YELLOW}[{tag:<4}]{ANSI_RESET} {message}");
+}
+
+fn log_err(tag: &str, message: &str) {
+    let time = Local::now().format("%H:%M:%S");
+    eprintln!("{ANSI_DIM}{time}{ANSI_RESET} {ANSI_RED}[{tag:<4}]{ANSI_RESET} {message}");
+}
+
+fn short_peer(peer: &PeerId) -> String {
+    let full = peer.to_string();
+    let tail: String = full
+        .chars()
+        .rev()
+        .take(7)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("..{tail}")
+}
+
+fn format_multiaddr(addr: &Multiaddr) -> String {
+    let mut host = None;
+    let mut port = None;
+    for proto in addr {
+        match proto {
+            Protocol::Ip4(ip) => host = Some(ip.to_string()),
+            Protocol::Ip6(ip) => host = Some(format!("[{ip}]")),
+            Protocol::Udp(num) | Protocol::Tcp(num) => port = Some(num),
+            _ => {}
+        }
+    }
+    match (host, port) {
+        (Some(ip), Some(num)) => format!("{ip}:{num}"),
+        (Some(ip), None) => ip,
+        _ => addr.to_string(),
+    }
+}
+
+fn format_endpoint(endpoint: &ConnectedPoint) -> (&'static str, String) {
+    match endpoint {
+        ConnectedPoint::Dialer { address, .. } => ("->", format_multiaddr(address)),
+        ConnectedPoint::Listener { send_back_addr, .. } => ("<-", format_multiaddr(send_back_addr)),
+    }
+}
+
+fn format_close_cause(cause: Option<&ConnectionError>) -> &'static str {
+    let Some(err) = cause else {
+        return "normale";
+    };
+    let text = err.to_string();
+    if text.contains("ApplicationClosed") {
+        "fermée par le pair"
+    } else if text.contains("TimedOut") || text.contains("timed out") {
+        "timeout"
+    } else if text.contains("Reset") {
+        "réinitialisée"
+    } else {
+        "déconnexion"
+    }
+}
+
+fn format_outbound_failure(error: &OutboundFailure) -> String {
+    match error {
+        OutboundFailure::UnsupportedProtocols => format!("protocole {PROTOCOL} non supporté"),
+        OutboundFailure::DialFailure => "impossible de joindre le pair".to_string(),
+        OutboundFailure::Timeout => "délai dépassé (timeout)".to_string(),
+        OutboundFailure::ConnectionClosed => "connexion fermée".to_string(),
+        OutboundFailure::Io(io_err) => format!("erreur réseau ({io_err})"),
     }
 }
 
@@ -385,9 +532,7 @@ fn build_swarm(keypair: Keypair) -> anyhow::Result<Swarm<Behaviour>> {
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_quic()
-        .with_behaviour(|key| {
-            Behaviour::new(key.public().to_peer_id()).expect("Failed to build behaviour")
-        })?
+        .with_behaviour(|key| Behaviour::new(key.public()).expect("Failed to build behaviour"))?
         .build();
     swarm.listen_on("/ip4/0.0.0.0/udp/0/quic-v1".parse()?)?;
     Ok(swarm)
@@ -400,35 +545,55 @@ fn handle_event(
 ) {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
-            println!("[net] Écoute sur {address}");
+            log_info(
+                "NET",
+                ANSI_CYAN,
+                &format!("Écoute sur {}", format_multiaddr(&address)),
+            );
         }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(list))) => {
             for (peer_id, multiaddr) in list {
                 let is_new = state.mdns_peers.insert(peer_id);
-                let tag = if is_new { " (nouveau)" } else { "" };
-                println!(
-                    "[mDNS] Pair découvert{tag} : {peer_id} @ {multiaddr} (total: {})",
-                    state.known_peers().len()
-                );
+                if is_new {
+                    log_info(
+                        "MDNS",
+                        ANSI_CYAN,
+                        &format!(
+                            "+ {} @ {} ({} pair(s))",
+                            state.peer_label(&peer_id),
+                            format_multiaddr(&multiaddr),
+                            state.known_peers().len()
+                        ),
+                    );
+                }
                 state.emit(Event::PeerDiscovered { peer: peer_id });
             }
         }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Expired(list))) => {
             for (peer_id, multiaddr) in list {
-                state.mdns_peers.remove(&peer_id);
-                println!(
-                    "[mDNS] Pair expiré : {peer_id} @ {multiaddr} (total: {})",
-                    state.known_peers().len()
-                );
+                if state.mdns_peers.remove(&peer_id) {
+                    log_info(
+                        "MDNS",
+                        ANSI_DIM,
+                        &format!(
+                            "- {} @ {} ({} pair(s))",
+                            state.peer_label(&peer_id),
+                            format_multiaddr(&multiaddr),
+                            state.known_peers().len()
+                        ),
+                    );
+                }
             }
         }
         SwarmEvent::ConnectionEstablished {
             peer_id, endpoint, ..
         } => {
             state.connected_peers.insert(peer_id);
-            println!(
-                "[net] Connexion établie avec {peer_id} ({endpoint:?}) (total: {})",
-                state.known_peers().len()
+            let (arrow, addr) = format_endpoint(&endpoint);
+            log_info(
+                "CONN",
+                ANSI_GREEN,
+                &format!("Connecté {arrow} {} ({addr})", state.peer_label(&peer_id)),
             );
             state.emit(Event::PeerConnected { peer: peer_id });
         }
@@ -441,18 +606,62 @@ fn handle_event(
             if num_established == 0 {
                 state.connected_peers.remove(&peer_id);
             }
-            println!("[net] Connexion fermée avec {peer_id} ({cause:?})");
+            let reason = format_close_cause(cause.as_ref());
+            log_info(
+                "CONN",
+                ANSI_DIM,
+                &format!("Déconnecté  {} ({reason})", state.peer_label(&peer_id)),
+            );
         }
         SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
-            eprintln!("[net] Erreur connexion sortante ({peer_id:?}) : {error}");
+            let target = peer_id.map_or_else(|| "inconnu".to_string(), |id| state.peer_label(&id));
+            let short_err = if error.to_string().contains("timed out") {
+                "handshake timeout".to_string()
+            } else {
+                error.to_string()
+            };
+            log_warn("CONN", &format!("Échec connexion -> {target} : {short_err}"));
         }
         SwarmEvent::IncomingConnectionError { error, .. } => {
-            eprintln!("[net] Erreur connexion entrante : {error}");
+            log_warn("CONN", &format!("Échec connexion entrante : {error}"));
+        }
+        SwarmEvent::Behaviour(BehaviourEvent::Identify(identify_event)) => {
+            handle_identify_event(identify_event, state);
         }
         SwarmEvent::Behaviour(BehaviourEvent::RequestResponse(req_res_event)) => {
             handle_request_response_event(swarm, req_res_event, state);
         }
         _ => {}
+    }
+}
+
+fn handle_identify_event(identify_event: identify::Event, state: &NetworkState) {
+    match identify_event {
+        identify::Event::Received { peer_id, info, .. } => {
+            let protocols = info
+                .protocols
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", ");
+            log_info(
+                "ID",
+                ANSI_MAGENTA,
+                &format!(
+                    "{} | agent: {} | proto: {} | supporte: [{protocols}]",
+                    state.peer_label(&peer_id),
+                    info.agent_version,
+                    info.protocol_version
+                ),
+            );
+        }
+        identify::Event::Error { peer_id, error, .. } => {
+            log_warn(
+                "ID",
+                &format!("{} : identify échoué ({error})", state.peer_label(&peer_id)),
+            );
+        }
+        identify::Event::Sent { .. } | identify::Event::Pushed { .. } => {}
     }
 }
 
@@ -465,7 +674,7 @@ fn handle_request_response_event(
         request_response::Event::Message { peer, message, .. } => match message {
             request_response::Message::Request {
                 request, channel, ..
-            } => handle_request(swarm, peer, request, channel, &state.songs),
+            } => handle_request(swarm, peer, request, channel, state),
             request_response::Message::Response {
                 request_id,
                 response,
@@ -477,11 +686,21 @@ fn handle_request_response_event(
             error,
             ..
         } => {
-            eprintln!("[req-res] Erreur sortante vers {peer} : {error}");
+            log_warn(
+                "SYNC",
+                &format!(
+                    "{} : {}",
+                    state.peer_label(&peer),
+                    format_outbound_failure(&error)
+                ),
+            );
             handle_outbound_failure(request_id, &error, state);
         }
         request_response::Event::InboundFailure { peer, error, .. } => {
-            eprintln!("[req-res] Erreur entrante depuis {peer} : {error}");
+            log_warn(
+                "SYNC",
+                &format!("Requête invalide de {} : {error}", state.peer_label(&peer)),
+            );
         }
         request_response::Event::ResponseSent { .. } => {}
     }
@@ -508,18 +727,24 @@ fn handle_request(
     peer: PeerId,
     request: music::Request,
     channel: ResponseChannel<music::Response>,
-    songs: &[FileSong],
+    state: &NetworkState,
 ) {
     match request.body {
         Some(music::request::Body::SearchRequest(search_req)) => {
-            println!(
-                "[req-res] Recherche reçue de {peer} : {:?}",
-                search_req.query
-            );
-            let matching_songs = search_songs(songs, &search_req.query)
+            let matching_songs = search_songs(&state.songs, &search_req.query)
                 .into_iter()
                 .map(FileSong::into_music_song)
-                .collect();
+                .collect::<Vec<_>>();
+            log_info(
+                "SYNC",
+                ANSI_YELLOW,
+                &format!(
+                    "Recherche <- {} (query={:?}) -> {} morceau(x)",
+                    state.peer_label(&peer),
+                    search_req.query,
+                    matching_songs.len()
+                ),
+            );
             let search_response = music::SearchResponse {
                 name: PEER_NAME.to_string(),
                 songs: matching_songs,
@@ -533,9 +758,12 @@ fn handle_request(
                 .send_response(channel, response);
         }
         Some(music::request::Body::MusicRequest(music_req)) => {
-            handle_music_request(swarm, peer, music_req, channel, songs);
+            handle_music_request(swarm, peer, music_req, channel, state);
         }
-        None => eprintln!("[req-res] Enveloppe vide reçue de {peer}"),
+        None => log_warn(
+            "SYNC",
+            &format!("Requête vide reçue de {}", state.peer_label(&peer)),
+        ),
     }
 }
 
@@ -544,18 +772,38 @@ fn handle_music_request(
     peer: PeerId,
     request: music::MusicRequest,
     channel: ResponseChannel<music::Response>,
-    songs: &[FileSong],
+    state: &NetworkState,
 ) {
     let Some(requested_song) = request.song else {
         return;
     };
-    let Some(local_song) = songs.iter().find(|song| song.hash == requested_song.hash) else {
-        eprintln!(
-            "[req-res] Morceau {} demandé par {peer} introuvable localement",
-            requested_song.hash
+    let Some(local_song) = state
+        .songs
+        .iter()
+        .find(|song| song.hash == requested_song.hash)
+    else {
+        log_warn(
+            "DL",
+            &format!(
+                "Morceau introuvable demandé par {} ({})",
+                state.peer_label(&peer),
+                requested_song.title
+            ),
         );
         return;
     };
+
+    if request.chunk_index == 0 {
+        log_info(
+            "DL",
+            ANSI_MAGENTA,
+            &format!(
+                "Envoi -> {} : \"{}\"",
+                state.peer_label(&peer),
+                local_song.title
+            ),
+        );
+    }
 
     match read_song_chunk(&local_song.path, request.chunk_index) {
         Ok((data, is_last)) => {
@@ -573,10 +821,13 @@ fn handle_music_request(
                 .send_response(channel, response);
         }
         Err(err) => {
-            eprintln!(
-                "[req-res] Impossible de lire le chunk {} de {} : {err:#}",
-                request.chunk_index,
-                local_song.path.display()
+            log_err(
+                "DL",
+                &format!(
+                    "Lecture chunk {} impossible ({}) : {err:#}",
+                    request.chunk_index,
+                    local_song.path.display()
+                ),
             );
         }
     }
@@ -591,10 +842,17 @@ fn handle_response(
 ) {
     match response.body {
         Some(music::response::Body::SearchResponse(search_res)) => {
-            println!(
-                "[req-res] Réponse de recherche de '{}' ({peer}) : {} morceau(x)",
-                search_res.name,
-                search_res.songs.len()
+            if !search_res.name.is_empty() {
+                state.peer_names.insert(peer, search_res.name.clone());
+            }
+            log_info(
+                "SYNC",
+                ANSI_YELLOW,
+                &format!(
+                    "Réponse  <- {} : {} morceau(x)",
+                    state.peer_label(&peer),
+                    search_res.songs.len()
+                ),
             );
             state.emit(Event::SearchResults {
                 peer,
@@ -605,7 +863,10 @@ fn handle_response(
         Some(music::response::Body::MusicResponse(music_res)) => {
             handle_music_response(swarm, request_id, &music_res, state);
         }
-        None => eprintln!("[req-res] Réponse vide reçue de {peer}"),
+        None => log_warn(
+            "SYNC",
+            &format!("Réponse vide reçue de {}", state.peer_label(&peer)),
+        ),
     }
 }
 
@@ -631,12 +892,27 @@ fn handle_music_response(
 
     if response.is_last {
         let hash = download.song.hash.clone();
+        let title = download.song.title.clone();
+        let peer_label = state.peer_label(&download.peer);
         match download.finish() {
-            Ok(path) => state.emit(Event::DownloadFinished { hash, path }),
-            Err(err) => state.emit(Event::DownloadFailed {
-                hash,
-                error: err.to_string(),
-            }),
+            Ok(path) => {
+                log_info(
+                    "DL",
+                    ANSI_GREEN,
+                    &format!("Terminé  <- {peer_label} : \"{title}\" -> {}", path.display()),
+                );
+                state.emit(Event::DownloadFinished { hash, path });
+            }
+            Err(err) => {
+                log_err(
+                    "DL",
+                    &format!("Échec    <- {peer_label} : \"{title}\" ({err})"),
+                );
+                state.emit(Event::DownloadFailed {
+                    hash,
+                    error: err.to_string(),
+                });
+            }
         }
         return;
     }
@@ -738,11 +1014,20 @@ pub async fn network(
     egui_ctx: egui::Context,
 ) -> anyhow::Result<()> {
     let mut swarm = build_swarm(keypair)?;
-    println!("[net] PeerId local : {}", swarm.local_peer_id());
+    let local_id = *swarm.local_peer_id();
+    log_info(
+        "NET",
+        ANSI_CYAN,
+        &format!(
+            "Démarré — {PEER_NAME} ({}) | proto {PROTOCOL}",
+            short_peer(&local_id)
+        ),
+    );
     let mut state = NetworkState {
         songs,
         mdns_peers: HashSet::new(),
         connected_peers: HashSet::new(),
+        peer_names: HashMap::new(),
         downloads: HashMap::new(),
         event_tx,
         egui_ctx,
@@ -816,7 +1101,7 @@ mod tests {
     async fn protobuf_codec_rejects_oversized_message() {
         let oversized = vec![0_u8; 32];
         let mut reader = Cursor::new(oversized);
-        let result: io::Result<music::Request> = read_protobuf_message(&mut reader, 16).await;
+        let result = read_raw_message(&mut reader, 16).await;
         assert!(result.is_err());
     }
 }

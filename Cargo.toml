@@ -18,6 +18,7 @@ eframe = { version = "0.37.0", features = ["persistence"] }
 egui_extras = "0.37.0"
 libp2p = { version = "0.56.0", features = [
     "ed25519",
+    "identify",
     "macros",
     "mdns",
     "ping",
