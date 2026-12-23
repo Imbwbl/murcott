@@ -1,12 +1,17 @@
 use std::collections::HashMap;
 
 use eframe::egui;
+use egui_extras::{Column, TableBuilder};
 use libp2p::PeerId;
 
 use crate::{
     music, network, song,
     ui::app::{DownloadStatus, MurcottApp, SearchResult},
 };
+
+const HEADERS: [&str; 7] = [
+    "Peer", "Title", "Artist", "Album", "Length", "Size", "Status",
+];
 
 fn format_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
@@ -34,6 +39,13 @@ fn download_fraction(received_bytes: u64, total_bytes: u64) -> f32 {
     fraction.clamp(0.0, 1.0)
 }
 
+fn render_truncated_cell(ui: &mut egui::Ui, text: &str) {
+    let response = ui.add(egui::Label::new(text).truncate());
+    if !text.is_empty() {
+        response.on_hover_text(text);
+    }
+}
+
 fn render_status_cell(
     ui: &mut egui::Ui,
     status: Option<&DownloadStatus>,
@@ -46,7 +58,7 @@ fn render_status_cell(
         }) => {
             ui.add(
                 egui::ProgressBar::new(download_fraction(*received_bytes, *total_bytes))
-                    .desired_width(90.0)
+                    .desired_width(82.0)
                     .show_percentage(),
             );
             false
@@ -72,46 +84,56 @@ fn render_results(
 ) -> Option<(PeerId, music::Song)> {
     let mut download_to_start = None;
 
-    egui::ScrollArea::vertical()
-        .max_height(300.0)
-        .show(ui, |ui| {
-            egui::Grid::new("downloads_results")
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Peer");
-                    ui.strong("Title");
-                    ui.strong("Artist");
-                    ui.strong("Album");
-                    ui.strong("Length");
-                    ui.strong("Size");
-                    ui.strong("Status");
-                    ui.end_row();
+    TableBuilder::new(ui)
+        .id_salt("downloads_results")
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::initial(80.0).at_least(55.0).clip(true))
+        .column(Column::remainder().at_least(120.0).clip(true))
+        .column(Column::initial(160.0).at_least(80.0).clip(true))
+        .column(Column::initial(150.0).at_least(80.0).clip(true))
+        .column(Column::exact(52.0))
+        .column(Column::exact(68.0))
+        .column(Column::exact(92.0))
+        .header(22.0, |mut header| {
+            for title in HEADERS {
+                header.col(|ui| {
+                    ui.strong(title);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(22.0, search_results.len(), |mut row| {
+                let result = &search_results[row.index()];
+                let song = &result.song;
+                let peer_label = if result.peer_name.is_empty() {
+                    result.peer.to_string()
+                } else {
+                    result.peer_name.clone()
+                };
 
-                    for result in search_results {
-                        let song = &result.song;
-                        let peer_label = if result.peer_name.is_empty() {
-                            result.peer.to_string()
-                        } else {
-                            result.peer_name.clone()
-                        };
-                        ui.label(peer_label);
-                        ui.label(&song.title);
-                        ui.label(&song.artist);
-                        ui.label(&song.album);
-                        ui.label(format!(
-                            "{}:{:02}",
-                            song.length_secs / 60,
-                            song.length_secs % 60
-                        ));
-                        ui.label(format_size(song.size_bytes));
-
-                        let already_local = local_songs.iter().any(|local| local.hash == song.hash);
-                        if render_status_cell(ui, downloads.get(&song.hash), already_local) {
-                            download_to_start = Some((result.peer, song.clone()));
-                        }
-                        ui.end_row();
+                row.col(|ui| render_truncated_cell(ui, &peer_label));
+                row.col(|ui| render_truncated_cell(ui, &song.title));
+                row.col(|ui| render_truncated_cell(ui, &song.artist));
+                row.col(|ui| render_truncated_cell(ui, &song.album));
+                row.col(|ui| {
+                    ui.label(format!(
+                        "{}:{:02}",
+                        song.length_secs / 60,
+                        song.length_secs % 60
+                    ));
+                });
+                row.col(|ui| {
+                    ui.label(format_size(song.size_bytes));
+                });
+                row.col(|ui| {
+                    let already_local = local_songs.iter().any(|local| local.hash == song.hash);
+                    if render_status_cell(ui, downloads.get(&song.hash), already_local) {
+                        download_to_start = Some((result.peer, song.clone()));
                     }
                 });
+            });
         });
 
     download_to_start
@@ -119,9 +141,14 @@ fn render_results(
 
 pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
     let mut download_to_start = None;
+    let max_width = (ui.ctx().content_rect().width() - 32.0).max(520.0);
 
     egui::Window::new("Downloads")
         .open(&mut app.show_downloads)
+        .resizable(true)
+        .default_size([840.0_f32.min(max_width), 360.0])
+        .min_width(520.0)
+        .max_width(max_width)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Downloads");
