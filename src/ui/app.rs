@@ -15,10 +15,28 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
-pub struct SearchResult {
+pub struct RemotePeer {
     pub peer: PeerId,
-    pub peer_name: String,
-    pub song: music::Song,
+    pub name: String,
+    pub songs: Vec<music::Song>,
+}
+
+impl RemotePeer {
+    pub fn display_name(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        let full = self.peer.to_string();
+        let tail: String = full
+            .chars()
+            .rev()
+            .take(7)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("..{tail}")
+    }
 }
 
 pub struct MurcottApp {
@@ -29,7 +47,8 @@ pub struct MurcottApp {
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
     pub downloads_query: String,
-    pub search_results: Vec<SearchResult>,
+    pub remote_peers: HashMap<PeerId, RemotePeer>,
+    pub selected_peer: Option<PeerId>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
@@ -89,7 +108,8 @@ impl MurcottApp {
             net_tx,
             net_rx,
             downloads_query: String::new(),
-            search_results: Vec::new(),
+            remote_peers: HashMap::new(),
+            selected_peer: None,
             downloads: HashMap::new(),
             songs,
             songs_path,
@@ -141,14 +161,18 @@ impl MurcottApp {
                     peer_name,
                     songs,
                 } => {
-                    self.search_results.retain(|res| res.peer != peer);
-                    for song in songs {
-                        self.search_results.push(SearchResult {
+                    let entry = self
+                        .remote_peers
+                        .entry(peer)
+                        .or_insert_with(|| RemotePeer {
                             peer,
-                            peer_name: peer_name.clone(),
-                            song,
+                            name: String::new(),
+                            songs: Vec::new(),
                         });
+                    if !peer_name.is_empty() {
+                        entry.name = peer_name;
                     }
+                    entry.songs = songs;
                 }
                 network::Event::PeerDiscovered { peer }
                 | network::Event::PeerConnected { peer } => {

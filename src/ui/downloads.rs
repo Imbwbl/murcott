@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use egui_extras::{Column, TableBuilder};
+use egui_extras::{Column, Size, StripBuilder, TableBuilder};
 use libp2p::PeerId;
 
 use crate::{
     music, network, song,
-    ui::app::{DownloadStatus, MurcottApp, SearchResult},
+    ui::app::{DownloadStatus, MurcottApp, RemotePeer},
 };
 
-const HEADERS: [&str; 7] = [
-    "Peer", "Title", "Artist", "Album", "Length", "Size", "Status",
-];
+const HEADERS: [&str; 6] = ["Title", "Artist", "Album", "Length", "Size", "Status"];
 
 fn format_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
@@ -76,25 +74,62 @@ fn render_status_cell(
     }
 }
 
-fn render_results(
-    search_results: &[SearchResult],
+fn render_peer_list(
+    peers: &[&RemotePeer],
+    selected_peer: &mut Option<PeerId>,
+    ui: &mut egui::Ui,
+) {
+    ui.strong(format!("Peers ({})", peers.len()));
+    ui.separator();
+
+    if peers.is_empty() {
+        ui.label("No peers yet");
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("downloads_peers_list")
+        .show(ui, |ui| {
+            for peer_info in peers {
+                let is_selected = *selected_peer == Some(peer_info.peer);
+                let label = format!("{} ({})", peer_info.display_name(), peer_info.songs.len());
+                if ui.selectable_label(is_selected, label).clicked() {
+                    *selected_peer = Some(peer_info.peer);
+                }
+            }
+        });
+}
+
+fn render_peer_songs(
+    peer_info: &RemotePeer,
     local_songs: &[song::Song],
     downloads: &HashMap<String, DownloadStatus>,
     ui: &mut egui::Ui,
 ) -> Option<(PeerId, music::Song)> {
     let mut download_to_start = None;
 
+    ui.strong(format!(
+        "{} — {} song(s)",
+        peer_info.display_name(),
+        peer_info.songs.len()
+    ));
+    ui.separator();
+
+    if peer_info.songs.is_empty() {
+        ui.label("No songs");
+        return None;
+    }
+
     TableBuilder::new(ui)
-        .id_salt("downloads_results")
+        .id_salt(("downloads_peer_songs", peer_info.peer))
         .striped(true)
         .resizable(true)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(80.0).at_least(55.0).clip(true))
-        .column(Column::remainder().at_least(120.0).clip(true))
-        .column(Column::initial(160.0).at_least(80.0).clip(true))
-        .column(Column::initial(150.0).at_least(80.0).clip(true))
-        .column(Column::exact(52.0))
-        .column(Column::exact(68.0))
+        .column(Column::remainder().at_least(130.0).clip(true))
+        .column(Column::initial(140.0).at_least(75.0).clip(true))
+        .column(Column::initial(130.0).at_least(75.0).clip(true))
+        .column(Column::exact(50.0))
+        .column(Column::exact(66.0))
         .column(Column::exact(92.0))
         .header(22.0, |mut header| {
             for title in HEADERS {
@@ -104,16 +139,9 @@ fn render_results(
             }
         })
         .body(|body| {
-            body.rows(22.0, search_results.len(), |mut row| {
-                let result = &search_results[row.index()];
-                let song = &result.song;
-                let peer_label = if result.peer_name.is_empty() {
-                    result.peer.to_string()
-                } else {
-                    result.peer_name.clone()
-                };
+            body.rows(22.0, peer_info.songs.len(), |mut row| {
+                let song = &peer_info.songs[row.index()];
 
-                row.col(|ui| render_truncated_cell(ui, &peer_label));
                 row.col(|ui| render_truncated_cell(ui, &song.title));
                 row.col(|ui| render_truncated_cell(ui, &song.artist));
                 row.col(|ui| render_truncated_cell(ui, &song.album));
@@ -130,7 +158,7 @@ fn render_results(
                 row.col(|ui| {
                     let already_local = local_songs.iter().any(|local| local.hash == song.hash);
                     if render_status_cell(ui, downloads.get(&song.hash), already_local) {
-                        download_to_start = Some((result.peer, song.clone()));
+                        download_to_start = Some((peer_info.peer, song.clone()));
                     }
                 });
             });
@@ -139,15 +167,26 @@ fn render_results(
     download_to_start
 }
 
+fn sorted_peers(remote_peers: &HashMap<PeerId, RemotePeer>) -> Vec<&RemotePeer> {
+    let mut peers: Vec<&RemotePeer> = remote_peers.values().collect();
+    peers.sort_by_key(|peer_info| {
+        (
+            peer_info.display_name().to_lowercase(),
+            peer_info.peer.to_string(),
+        )
+    });
+    peers
+}
+
 pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
     let mut download_to_start = None;
-    let max_width = (ui.ctx().content_rect().width() - 32.0).max(520.0);
+    let max_width = (ui.ctx().content_rect().width() - 32.0).max(580.0);
 
     egui::Window::new("Downloads")
         .open(&mut app.show_downloads)
         .resizable(true)
-        .default_size([840.0_f32.min(max_width), 360.0])
-        .min_width(520.0)
+        .default_size([860.0_f32.min(max_width), 380.0])
+        .min_width(580.0)
         .max_width(max_width)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -160,21 +199,47 @@ pub fn build(app: &mut MurcottApp, ui: &egui::Ui) {
                     || (input_response.lost_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter)));
                 if submitted {
-                    app.search_results.clear();
                     let _ = app
                         .net_tx
                         .send(network::Command::Search(app.downloads_query.clone()));
+                }
+                if ui.button("Refresh").clicked() {
+                    app.downloads_query.clear();
+                    let _ = app.net_tx.send(network::Command::Search(String::new()));
                 }
             });
 
             ui.separator();
 
-            if app.search_results.is_empty() {
-                ui.label("No results");
-            } else {
-                download_to_start =
-                    render_results(&app.search_results, &app.songs, &app.downloads, ui);
-            }
+            let peers = sorted_peers(&app.remote_peers);
+            let mut selected_peer = app.selected_peer;
+
+            StripBuilder::new(ui)
+                .size(Size::exact(170.0))
+                .size(Size::exact(8.0))
+                .size(Size::remainder())
+                .horizontal(|mut strip| {
+                    strip.cell(|ui| {
+                        render_peer_list(&peers, &mut selected_peer, ui);
+                    });
+                    strip.cell(|ui| {
+                        ui.separator();
+                    });
+                    strip.cell(|ui| {
+                        if let Some(peer_info) =
+                            selected_peer.and_then(|peer_id| app.remote_peers.get(&peer_id))
+                        {
+                            download_to_start =
+                                render_peer_songs(peer_info, &app.songs, &app.downloads, ui);
+                        } else if peers.is_empty() {
+                            ui.label("No peers discovered yet. Click Refresh to retry.");
+                        } else {
+                            ui.label("Click a peer on the left to view its music.");
+                        }
+                    });
+                });
+
+            app.selected_peer = selected_peer;
         });
 
     if let Some((peer, song)) = download_to_start
