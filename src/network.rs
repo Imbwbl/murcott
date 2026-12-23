@@ -2,22 +2,24 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fs,
-    io::{Read as _, Seek as _, SeekFrom, Write as _},
+    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
 };
 
+use async_trait::async_trait;
 use eframe::egui;
 use libp2p::{
     PeerId, StreamProtocol, Swarm, SwarmBuilder,
-    futures::StreamExt as _,
+    futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, StreamExt as _},
     identity::Keypair,
     mdns::{self, tokio::Behaviour as MdnsBehaviour},
     ping,
     request_response::{
-        self, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel, cbor,
+        self, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
     },
     swarm::{NetworkBehaviour, SwarmEvent},
 };
+use prost::Message as _;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -25,14 +27,100 @@ use crate::{
     song::{Song as FileSong, search_songs},
 };
 
-const PROTOCOL: StreamProtocol = StreamProtocol::new("/murcott/music/1.0.0");
+const PROTOCOL: StreamProtocol = StreamProtocol::new("/bitruisseau/1.0.0");
 const CHUNK_SIZE: u64 = 256 * 1024;
+const REQUEST_SIZE_MAXIMUM: u64 = 1024 * 1024;
+const RESPONSE_SIZE_MAXIMUM: u64 = 10 * 1024 * 1024;
+
+#[derive(Default, Clone)]
+struct ProtobufCodec;
+
+async fn read_protobuf_message<Stream, Msg>(
+    stream: &mut Stream,
+    max_size: u64,
+) -> io::Result<Msg>
+where
+    Stream: AsyncRead + Unpin + Send,
+    Msg: prost::Message + Default,
+{
+    let mut buf = Vec::new();
+    stream
+        .take(max_size.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Protobuf message exceeds maximum size of {max_size} bytes"),
+        ));
+    }
+
+    Msg::decode(buf.as_slice()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+#[async_trait]
+impl request_response::Codec for ProtobufCodec {
+    type Protocol = StreamProtocol;
+    type Request = music::Request;
+    type Response = music::Response;
+
+    async fn read_request<Stream>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        stream: &mut Stream,
+    ) -> io::Result<Self::Request>
+    where
+        Stream: AsyncRead + Unpin + Send,
+    {
+        read_protobuf_message(stream, REQUEST_SIZE_MAXIMUM).await
+    }
+
+    async fn read_response<Stream>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        stream: &mut Stream,
+    ) -> io::Result<Self::Response>
+    where
+        Stream: AsyncRead + Unpin + Send,
+    {
+        read_protobuf_message(stream, RESPONSE_SIZE_MAXIMUM).await
+    }
+
+    async fn write_request<Stream>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        stream: &mut Stream,
+        req: Self::Request,
+    ) -> io::Result<()>
+    where
+        Stream: AsyncWrite + Unpin + Send,
+    {
+        let buf = req.encode_to_vec();
+        stream.write_all(&buf).await?;
+        Ok(())
+    }
+
+    async fn write_response<Stream>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        stream: &mut Stream,
+        res: Self::Response,
+    ) -> io::Result<()>
+    where
+        Stream: AsyncWrite + Unpin + Send,
+    {
+        let buf = res.encode_to_vec();
+        stream.write_all(&buf).await?;
+        Ok(())
+    }
+}
 
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     ping: ping::Behaviour,
     mdns: MdnsBehaviour,
-    request_response: cbor::Behaviour<music::Request, music::Response>,
+    request_response: request_response::Behaviour<ProtobufCodec>,
 }
 
 impl Behaviour {
@@ -40,7 +128,7 @@ impl Behaviour {
         Ok(Self {
             ping: ping::Behaviour::default(),
             mdns: MdnsBehaviour::new(mdns::Config::default(), peer_id)?,
-            request_response: cbor::Behaviour::new(
+            request_response: request_response::Behaviour::new(
                 [(PROTOCOL, ProtocolSupport::Full)],
                 request_response::Config::default(),
             ),
@@ -170,13 +258,21 @@ impl ActiveDownload {
 
 struct NetworkState {
     songs: Vec<FileSong>,
-    peers: HashSet<PeerId>,
+    mdns_peers: HashSet<PeerId>,
+    connected_peers: HashSet<PeerId>,
     downloads: HashMap<OutboundRequestId, ActiveDownload>,
     event_tx: mpsc::UnboundedSender<Event>,
     egui_ctx: egui::Context,
 }
 
 impl NetworkState {
+    fn known_peers(&self) -> HashSet<PeerId> {
+        self.mdns_peers
+            .union(&self.connected_peers)
+            .copied()
+            .collect()
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.event_tx.send(event);
         self.egui_ctx.request_repaint();
@@ -291,35 +387,89 @@ fn handle_event(
     state: &mut NetworkState,
 ) {
     match event {
+        SwarmEvent::NewListenAddr { address, .. } => {
+            println!("[net] Écoute sur {address}");
+        }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(list))) => {
-            for (peer_id, _multiaddr) in list {
-                println!("Nouveau pair découvert : {peer_id}");
-                state.peers.insert(peer_id);
+            for (peer_id, multiaddr) in list {
+                let is_new = state.mdns_peers.insert(peer_id);
+                let tag = if is_new { " (nouveau)" } else { "" };
+                println!(
+                    "[mDNS] Pair découvert{tag} : {peer_id} @ {multiaddr} (total: {})",
+                    state.known_peers().len()
+                );
             }
         }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Expired(list))) => {
-            for (peer_id, _multiaddr) in list {
-                state.peers.remove(&peer_id);
+            for (peer_id, multiaddr) in list {
+                state.mdns_peers.remove(&peer_id);
+                println!(
+                    "[mDNS] Pair expiré : {peer_id} @ {multiaddr} (total: {})",
+                    state.known_peers().len()
+                );
             }
+        }
+        SwarmEvent::ConnectionEstablished {
+            peer_id, endpoint, ..
+        } => {
+            state.connected_peers.insert(peer_id);
+            println!(
+                "[net] Connexion établie avec {peer_id} ({endpoint:?}) (total: {})",
+                state.known_peers().len()
+            );
+        }
+        SwarmEvent::ConnectionClosed {
+            peer_id,
+            num_established,
+            cause,
+            ..
+        } => {
+            if num_established == 0 {
+                state.connected_peers.remove(&peer_id);
+            }
+            println!("[net] Connexion fermée avec {peer_id} ({cause:?})");
+        }
+        SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
+            eprintln!("[net] Erreur connexion sortante ({peer_id:?}) : {error}");
+        }
+        SwarmEvent::IncomingConnectionError { error, .. } => {
+            eprintln!("[net] Erreur connexion entrante : {error}");
         }
         SwarmEvent::Behaviour(BehaviourEvent::RequestResponse(req_res_event)) => {
-            match req_res_event {
-                request_response::Event::Message { peer, message, .. } => match message {
-                    request_response::Message::Request {
-                        request, channel, ..
-                    } => handle_request(swarm, peer, request, channel, &state.songs),
-                    request_response::Message::Response {
-                        request_id,
-                        response,
-                    } => handle_response(swarm, peer, request_id, response, state),
-                },
-                request_response::Event::OutboundFailure {
-                    request_id, error, ..
-                } => handle_outbound_failure(request_id, &error, state),
-                _ => {}
-            }
+            handle_request_response_event(swarm, req_res_event, state);
         }
         _ => {}
+    }
+}
+
+fn handle_request_response_event(
+    swarm: &mut Swarm<Behaviour>,
+    req_res_event: request_response::Event<music::Request, music::Response>,
+    state: &mut NetworkState,
+) {
+    match req_res_event {
+        request_response::Event::Message { peer, message, .. } => match message {
+            request_response::Message::Request {
+                request, channel, ..
+            } => handle_request(swarm, peer, request, channel, &state.songs),
+            request_response::Message::Response {
+                request_id,
+                response,
+            } => handle_response(swarm, peer, request_id, response, state),
+        },
+        request_response::Event::OutboundFailure {
+            peer,
+            request_id,
+            error,
+            ..
+        } => {
+            eprintln!("[req-res] Erreur sortante vers {peer} : {error}");
+            handle_outbound_failure(request_id, &error, state);
+        }
+        request_response::Event::InboundFailure { peer, error, .. } => {
+            eprintln!("[req-res] Erreur entrante depuis {peer} : {error}");
+        }
+        request_response::Event::ResponseSent { .. } => {}
     }
 }
 
@@ -348,6 +498,10 @@ fn handle_request(
 ) {
     match request.body {
         Some(music::request::Body::SearchRequest(search_req)) => {
+            println!(
+                "[req-res] Recherche reçue de {peer} : {:?}",
+                search_req.query
+            );
             let matching_songs = search_songs(songs, &search_req.query)
                 .into_iter()
                 .map(FileSong::into_music_song)
@@ -366,7 +520,7 @@ fn handle_request(
         Some(music::request::Body::MusicRequest(music_req)) => {
             handle_music_request(swarm, peer, music_req, channel, songs);
         }
-        None => println!("empty envelope"),
+        None => eprintln!("[req-res] Enveloppe vide reçue de {peer}"),
     }
 }
 
@@ -382,7 +536,7 @@ fn handle_music_request(
     };
     let Some(local_song) = songs.iter().find(|song| song.hash == requested_song.hash) else {
         eprintln!(
-            "Song {} requested by {peer} not found locally",
+            "[req-res] Morceau {} demandé par {peer} introuvable localement",
             requested_song.hash
         );
         return;
@@ -405,7 +559,7 @@ fn handle_music_request(
         }
         Err(err) => {
             eprintln!(
-                "Failed to read chunk {} of {}: {err:#}",
+                "[req-res] Impossible de lire le chunk {} de {} : {err:#}",
                 request.chunk_index,
                 local_song.path.display()
             );
@@ -422,6 +576,10 @@ fn handle_response(
 ) {
     match response.body {
         Some(music::response::Body::SearchResponse(search_res)) => {
+            println!(
+                "[req-res] Réponse de recherche de {peer} : {} morceau(x)",
+                search_res.songs.len()
+            );
             state.emit(Event::SearchResults {
                 peer,
                 songs: search_res.songs,
@@ -430,7 +588,7 @@ fn handle_response(
         Some(music::response::Body::MusicResponse(music_res)) => {
             handle_music_response(swarm, request_id, &music_res, state);
         }
-        None => println!("empty envelope"),
+        None => eprintln!("[req-res] Réponse vide reçue de {peer}"),
     }
 }
 
@@ -499,11 +657,11 @@ fn handle_command(swarm: &mut Swarm<Behaviour>, command: Command, state: &mut Ne
             let body = music::request::Body::SearchRequest(search_request);
             let request = music::Request { body: Some(body) };
 
-            for peer_id in &state.peers {
+            for peer_id in state.known_peers() {
                 swarm
                     .behaviour_mut()
                     .request_response
-                    .send_request(peer_id, request.clone());
+                    .send_request(&peer_id, request.clone());
             }
         }
         Command::UpdateSongs(songs) => {
@@ -554,9 +712,11 @@ pub async fn network(
     egui_ctx: egui::Context,
 ) -> anyhow::Result<()> {
     let mut swarm = build_swarm(keypair)?;
+    println!("[net] PeerId local : {}", swarm.local_peer_id());
     let mut state = NetworkState {
         songs,
-        peers: HashSet::new(),
+        mdns_peers: HashSet::new(),
+        connected_peers: HashSet::new(),
         downloads: HashMap::new(),
         event_tx,
         egui_ctx,
@@ -576,4 +736,61 @@ pub async fn network(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use libp2p::{futures::io::Cursor, request_response::Codec as _};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn protobuf_codec_roundtrip_request() -> io::Result<()> {
+        let mut codec = ProtobufCodec;
+        let expected = music::Request {
+            body: Some(music::request::Body::SearchRequest(music::SearchRequest {
+                query: "daft punk".to_string(),
+            })),
+        };
+
+        let mut wire = Vec::new();
+        codec
+            .write_request(&PROTOCOL, &mut wire, expected.clone())
+            .await?;
+
+        let mut reader = Cursor::new(wire);
+        let decoded = codec.read_request(&PROTOCOL, &mut reader).await?;
+        assert_eq!(decoded, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protobuf_codec_roundtrip_response() -> io::Result<()> {
+        let mut codec = ProtobufCodec;
+        let expected = music::Response {
+            body: Some(music::response::Body::MusicResponse(music::MusicResponse {
+                file_name: "track.wav".to_string(),
+                data: vec![0x00, 0x01, 0x18, 0xff],
+                is_last: true,
+            })),
+        };
+
+        let mut wire = Vec::new();
+        codec
+            .write_response(&PROTOCOL, &mut wire, expected.clone())
+            .await?;
+
+        let mut reader = Cursor::new(wire);
+        let decoded = codec.read_response(&PROTOCOL, &mut reader).await?;
+        assert_eq!(decoded, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protobuf_codec_rejects_oversized_message() {
+        let oversized = vec![0_u8; 32];
+        let mut reader = Cursor::new(oversized);
+        let result: io::Result<music::Request> = read_protobuf_message(&mut reader, 16).await;
+        assert!(result.is_err());
+    }
 }

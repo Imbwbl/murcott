@@ -725,15 +725,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cbor4ii"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "472931dd4dfcc785075b09be910147f9c6258883fc4591d0dac6116392b2daa6"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "cc"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2853,14 +2844,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9f1cca83488b90102abac7b67d5c36fc65bc02ed47620228af7ed002e6a1478"
 dependencies = [
  "async-trait",
- "cbor4ii",
  "futures",
  "futures-bounded",
  "libp2p-core",
  "libp2p-identity",
  "libp2p-swarm",
  "rand 0.8.8",
- "serde",
  "smallvec",
  "tracing",
 ]
@@ -3012,7 +3001,6 @@ dependencies = [
  "log",
  "ogg_pager",
  "paste",
- "serde",
 ]
 
 [[package]]
@@ -3233,6 +3221,7 @@ name = "murcott"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "blake3",
  "chrono",
  "eframe",
@@ -3244,7 +3233,6 @@ dependencies = [
  "protoc-bin-vendored",
  "rfd",
  "rodio",
- "serde",
  "tokio",
 ]
 
