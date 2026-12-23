@@ -3,66 +3,33 @@ use std::time::Duration as StdDuration;
 use chrono::Duration;
 use eframe::egui;
 
-use crate::{song::Song, ui::app::MurcottApp};
+use crate::ui::app::MurcottApp;
 
 fn format_duration(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
+pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     if !app.audio.is_pause() && !app.audio.is_finished() {
         ui.ctx()
             .request_repaint_after(StdDuration::from_millis(200));
     }
 
-    let current = songs.get(app.current_song);
-    let total_secs = current.map_or(0, |song| song.length_secs);
+    let total_secs = app.current_song.as_ref().map_or(0, |song| song.length_secs);
 
     egui::Panel::bottom("bottom_pannel")
         .resizable(true)
         .show(ui, |ui| {
             ui.columns(3, |columns| {
                 columns[0].vertical(|ui| {
-                    if let Some(song) = current {
+                    if let Some(song) = &app.current_song {
                         ui.strong(&song.title);
                         ui.label(&song.artist);
                     }
                 });
 
                 columns[1].vertical_centered(|ui| {
-                    let button_size = egui::vec2(28.0, 24.0);
-                    let total_buttons_w = (5.0_f32 - 1.0_f32)
-                        .mul_add(ui.spacing().item_spacing.x, 5.0 * button_size.x);
-
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(total_buttons_w, button_size.y),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let _ = ui.add_sized(button_size, egui::Button::new("🔀"));
-                            if ui.add_sized(button_size, egui::Button::new("⏮")).clicked() {
-                                app.prev_song();
-                            }
-                            let play_icon = if app.audio.is_pause() || app.audio.is_finished() {
-                                "▶"
-                            } else {
-                                "⏸"
-                            };
-                            if ui
-                                .add_sized(button_size, egui::Button::new(play_icon))
-                                .clicked()
-                            {
-                                if app.audio.is_finished() {
-                                    app.play_song(app.current_song);
-                                } else {
-                                    app.audio.pause();
-                                }
-                            }
-                            if ui.add_sized(button_size, egui::Button::new("⏭")).clicked() {
-                                app.next_song();
-                            }
-                            let _ = ui.add_sized(button_size, egui::Button::new("🔁"));
-                        },
-                    );
+                    playback_buttons(app, ui);
 
                     ui.horizontal(|ui| {
                         #[expect(
@@ -191,4 +158,42 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui, songs: &[Song]) {
                 });
             });
         });
+}
+
+fn playback_buttons(app: &mut MurcottApp, ui: &mut egui::Ui) {
+    let button_size = egui::vec2(28.0, 24.0);
+    let total_buttons_w =
+        (5.0_f32 - 1.0_f32).mul_add(ui.spacing().item_spacing.x, 5.0 * button_size.x);
+
+    ui.allocate_ui_with_layout(
+        egui::vec2(total_buttons_w, button_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let _ = ui.add_sized(button_size, egui::Button::new("🔀"));
+            if ui.add_sized(button_size, egui::Button::new("⏮")).clicked() {
+                app.prev_song();
+            }
+            let play_icon = if app.audio.is_pause() || app.audio.is_finished() {
+                "▶"
+            } else {
+                "⏸"
+            };
+            if ui
+                .add_sized(button_size, egui::Button::new(play_icon))
+                .clicked()
+            {
+                if app.audio.is_finished() {
+                    if let Some(song) = app.tracks().first() {
+                        app.play(song.clone());
+                    }
+                } else {
+                    app.audio.pause();
+                }
+            }
+            if ui.add_sized(button_size, egui::Button::new("⏭")).clicked() {
+                app.next_song();
+            }
+            let _ = ui.add_sized(button_size, egui::Button::new("🔁"));
+        },
+    );
 }

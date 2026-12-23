@@ -26,13 +26,15 @@ pub struct MurcottApp {
     pub search_results: Vec<(PeerId, music::Song)>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
+    pub playlist: Vec<song::Song>,
+    pub show_playlist: bool,
     pub songs_path: Option<PathBuf>,
     pub keypair: Keypair,
     pub progress: f32,
     pub prev_volume: f32,
     pub volume: f32,
     pub audio: audio::AudioPlayer,
-    pub current_song: usize,
+    pub current_song: Option<song::Song>,
 }
 
 impl MurcottApp {
@@ -86,45 +88,74 @@ impl MurcottApp {
             search_results: Vec::new(),
             downloads: HashMap::new(),
             songs,
+            playlist: Vec::new(),
+            show_playlist: false,
             songs_path,
             keypair,
             progress: 0.0,
             prev_volume: 0.0,
             volume: 0.5,
             audio,
-            current_song: 0,
+            current_song: None,
         }
     }
 
+    pub fn tracks(&self) -> &[song::Song] {
+        if self.playlist.is_empty() {
+            &self.songs
+        } else {
+            &self.playlist
+        }
+    }
+
+    pub fn add_to_playlist(&mut self, song: song::Song) {
+        if !self.playlist.iter().any(|entry| entry.path == song.path) {
+            self.playlist.push(song);
+        }
+        self.show_playlist = true;
+    }
+
+    pub fn current_index(&self) -> Option<usize> {
+        let current = self.current_song.as_ref()?;
+        self.tracks()
+            .iter()
+            .position(|song| song.path == current.path)
+    }
+
     pub fn play_song(&mut self, index: usize) {
-        let Some(song) = self.songs.get(index) else {
-            return;
-        };
+        if let Some(song) = self.songs.get(index) {
+            self.play(song.clone());
+        }
+    }
+
+    pub fn play(&mut self, song: song::Song) {
         if self.audio.play_file(&song.path).is_ok() {
             self.audio.set_volume(self.volume);
-            self.current_song = index;
+            self.current_song = Some(song);
             self.progress = 0.0;
         }
     }
 
     pub fn next_song(&mut self) {
-        if self.songs_path.is_none() || self.songs.is_empty() {
-            return;
+        let tracks = self.tracks();
+        if !tracks.is_empty() {
+            let next = self
+                .current_index()
+                .map_or(0, |index| (index + 1) % tracks.len());
+            self.play(tracks[next].clone());
         }
-        let next = (self.current_song + 1) % self.songs.len();
-        self.play_song(next);
     }
 
     pub fn prev_song(&mut self) {
-        if self.songs_path.is_none() || self.songs.is_empty() {
-            return;
+        let tracks = self.tracks();
+        if !tracks.is_empty() {
+            let prev = self
+                .current_index()
+                .unwrap_or(0)
+                .checked_sub(1)
+                .unwrap_or(tracks.len() - 1);
+            self.play(tracks[prev].clone());
         }
-        let prev = if self.current_song == 0 || self.current_song >= self.songs.len() {
-            self.songs.len() - 1
-        } else {
-            self.current_song - 1
-        };
-        self.play_song(prev);
     }
 
     fn handle_network_events(&mut self) {
@@ -151,18 +182,7 @@ impl MurcottApp {
                 network::Event::DownloadFinished { hash, path } => {
                     self.downloads.insert(hash, DownloadStatus::Finished);
                     if let Some(new_song) = song::parse_song(&path) {
-                        if let Some(existing) = self
-                            .songs
-                            .iter_mut()
-                            .find(|local| local.path == new_song.path)
-                        {
-                            *existing = new_song;
-                        } else {
-                            self.songs.push(new_song);
-                        }
-                        let _ = self
-                            .net_tx
-                            .send(network::Command::UpdateSongs(self.songs.clone()));
+                        self.add_song(new_song);
                     }
                 }
                 network::Event::DownloadFailed { hash, error } => {
@@ -170,6 +190,21 @@ impl MurcottApp {
                 }
             }
         }
+    }
+
+    pub fn add_song(&mut self, song: song::Song) {
+        if let Some(existing) = self.songs.iter_mut().find(|local| local.path == song.path) {
+            *existing = song;
+        } else {
+            self.songs.push(song);
+        }
+        self.library_changed();
+    }
+
+    pub fn library_changed(&self) {
+        let _ = self
+            .net_tx
+            .send(network::Command::UpdateSongs(self.songs.clone()));
     }
 }
 
@@ -194,8 +229,8 @@ impl eframe::App for MurcottApp {
         ui::settings::build(self, ui);
         ui::downloads::build(self, ui);
         ui::top_panel::build(self, ui);
-        ui::bottom_pannel::build(self, ui, &self.songs.clone());
-        ui::left_panel::build(ui, &self.songs.clone());
-        ui::central_panel::build(self, ui, &self.songs.clone());
+        ui::bottom_pannel::build(self, ui);
+        ui::left_panel::build(ui, self);
+        ui::central_panel::build(self, ui);
     }
 }
