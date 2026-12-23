@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::ui::app::MurcottApp;
+use crate::{network, ui::app::MurcottApp};
 
 pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
     egui::Panel::top("top_pannel")
@@ -14,6 +14,10 @@ pub fn build(app: &mut MurcottApp, ui: &mut egui::Ui) {
                     }
                     if ui.button("Download musics").clicked() {
                         app.show_downloads = true;
+                        let _ = app
+                            .net_tx
+                            .send(network::Command::Search(app.downloads_query.clone()));
+                        ui.close();
                     }
                     if ui.button("Exit").clicked() {
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);

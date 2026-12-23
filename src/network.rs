@@ -28,6 +28,7 @@ use crate::{
 };
 
 const PROTOCOL: StreamProtocol = StreamProtocol::new("/bitruisseau/1.0.0");
+const PEER_NAME: &str = "theo";
 const CHUNK_SIZE: u64 = 256 * 1024;
 const REQUEST_SIZE_MAXIMUM: u64 = 1024 * 1024;
 const RESPONSE_SIZE_MAXIMUM: u64 = 10 * 1024 * 1024;
@@ -138,6 +139,10 @@ impl Behaviour {
 
 pub enum Command {
     Search(String),
+    SearchPeer {
+        peer: PeerId,
+        query: String,
+    },
     UpdateSongs(Vec<FileSong>),
     Download {
         peer: PeerId,
@@ -147,8 +152,15 @@ pub enum Command {
 }
 
 pub enum Event {
+    PeerDiscovered {
+        peer: PeerId,
+    },
+    PeerConnected {
+        peer: PeerId,
+    },
     SearchResults {
         peer: PeerId,
+        peer_name: String,
         songs: Vec<music::Song>,
     },
     DownloadProgress {
@@ -398,6 +410,7 @@ fn handle_event(
                     "[mDNS] Pair découvert{tag} : {peer_id} @ {multiaddr} (total: {})",
                     state.known_peers().len()
                 );
+                state.emit(Event::PeerDiscovered { peer: peer_id });
             }
         }
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Expired(list))) => {
@@ -417,6 +430,7 @@ fn handle_event(
                 "[net] Connexion établie avec {peer_id} ({endpoint:?}) (total: {})",
                 state.known_peers().len()
             );
+            state.emit(Event::PeerConnected { peer: peer_id });
         }
         SwarmEvent::ConnectionClosed {
             peer_id,
@@ -507,6 +521,7 @@ fn handle_request(
                 .map(FileSong::into_music_song)
                 .collect();
             let search_response = music::SearchResponse {
+                name: PEER_NAME.to_string(),
                 songs: matching_songs,
             };
             let body = music::response::Body::SearchResponse(search_response);
@@ -577,11 +592,13 @@ fn handle_response(
     match response.body {
         Some(music::response::Body::SearchResponse(search_res)) => {
             println!(
-                "[req-res] Réponse de recherche de {peer} : {} morceau(x)",
+                "[req-res] Réponse de recherche de '{}' ({peer}) : {} morceau(x)",
+                search_res.name,
                 search_res.songs.len()
             );
             state.emit(Event::SearchResults {
                 peer,
+                peer_name: search_res.name,
                 songs: search_res.songs,
             });
         }
@@ -663,6 +680,15 @@ fn handle_command(swarm: &mut Swarm<Behaviour>, command: Command, state: &mut Ne
                     .request_response
                     .send_request(&peer_id, request.clone());
             }
+        }
+        Command::SearchPeer { peer, query } => {
+            let search_request = music::SearchRequest { query };
+            let body = music::request::Body::SearchRequest(search_request);
+            let request = music::Request { body: Some(body) };
+            swarm
+                .behaviour_mut()
+                .request_response
+                .send_request(&peer, request);
         }
         Command::UpdateSongs(songs) => {
             state.songs = songs;

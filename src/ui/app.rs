@@ -15,6 +15,12 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+pub struct SearchResult {
+    pub peer: PeerId,
+    pub peer_name: String,
+    pub song: music::Song,
+}
+
 pub struct MurcottApp {
     pub welcome: bool,
     pub show_settings: bool,
@@ -23,7 +29,7 @@ pub struct MurcottApp {
     pub net_tx: mpsc::UnboundedSender<network::Command>,
     pub net_rx: mpsc::UnboundedReceiver<network::Event>,
     pub downloads_query: String,
-    pub search_results: Vec<(PeerId, music::Song)>,
+    pub search_results: Vec<SearchResult>,
     pub downloads: HashMap<String, DownloadStatus>,
     pub songs: Vec<song::Song>,
     pub songs_path: Option<PathBuf>,
@@ -130,10 +136,26 @@ impl MurcottApp {
     fn handle_network_events(&mut self) {
         while let Ok(event) = self.net_rx.try_recv() {
             match event {
-                network::Event::SearchResults { peer, songs } => {
+                network::Event::SearchResults {
+                    peer,
+                    peer_name,
+                    songs,
+                } => {
+                    self.search_results.retain(|res| res.peer != peer);
                     for song in songs {
-                        self.search_results.push((peer, song));
+                        self.search_results.push(SearchResult {
+                            peer,
+                            peer_name: peer_name.clone(),
+                            song,
+                        });
                     }
+                }
+                network::Event::PeerDiscovered { peer }
+                | network::Event::PeerConnected { peer } => {
+                    let _ = self.net_tx.send(network::Command::SearchPeer {
+                        peer,
+                        query: self.downloads_query.clone(),
+                    });
                 }
                 network::Event::DownloadProgress {
                     hash,

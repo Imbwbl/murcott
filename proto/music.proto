@@ -30,6 +30,7 @@ message SearchRequest {
 }
 
 message SearchResponse {
+    string name = 2;
     repeated Song songs = 1;
 }
 

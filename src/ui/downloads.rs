@@ -5,7 +5,7 @@ use libp2p::PeerId;
 
 use crate::{
     music, network, song,
-    ui::app::{DownloadStatus, MurcottApp},
+    ui::app::{DownloadStatus, MurcottApp, SearchResult},
 };
 
 fn format_size(bytes: u64) -> String {
@@ -65,7 +65,7 @@ fn render_status_cell(
 }
 
 fn render_results(
-    search_results: &[(PeerId, music::Song)],
+    search_results: &[SearchResult],
     local_songs: &[song::Song],
     downloads: &HashMap<String, DownloadStatus>,
     ui: &mut egui::Ui,
@@ -78,6 +78,7 @@ fn render_results(
             egui::Grid::new("downloads_results")
                 .striped(true)
                 .show(ui, |ui| {
+                    ui.strong("Peer");
                     ui.strong("Title");
                     ui.strong("Artist");
                     ui.strong("Album");
@@ -86,7 +87,14 @@ fn render_results(
                     ui.strong("Status");
                     ui.end_row();
 
-                    for (peer, song) in search_results {
+                    for result in search_results {
+                        let song = &result.song;
+                        let peer_label = if result.peer_name.is_empty() {
+                            result.peer.to_string()
+                        } else {
+                            result.peer_name.clone()
+                        };
+                        ui.label(peer_label);
                         ui.label(&song.title);
                         ui.label(&song.artist);
                         ui.label(&song.album);
@@ -99,7 +107,7 @@ fn render_results(
 
                         let already_local = local_songs.iter().any(|local| local.hash == song.hash);
                         if render_status_cell(ui, downloads.get(&song.hash), already_local) {
-                            download_to_start = Some((*peer, song.clone()));
+                            download_to_start = Some((result.peer, song.clone()));
                         }
                         ui.end_row();
                     }
